@@ -1,0 +1,211 @@
+import {
+  BarChart3,
+  CookingPot,
+  LayoutDashboard,
+  LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
+  QrCode,
+  ReceiptText,
+  Settings,
+  ShoppingBag,
+  Table2,
+  UtensilsCrossed,
+  Users,
+  X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+
+type NavItem = {
+  label: string;
+  icon: LucideIcon;
+  active?: boolean;
+};
+
+const navItems: NavItem[] = [
+  { label: "Dashboard", icon: LayoutDashboard, active: true },
+  { label: "Menu", icon: UtensilsCrossed },
+  { label: "Tables", icon: Table2 },
+  { label: "Orders", icon: ShoppingBag },
+  { label: "Kitchen", icon: CookingPot },
+  { label: "Staff", icon: Users },
+  { label: "Reports", icon: BarChart3 },
+  { label: "Billing", icon: ReceiptText },
+  { label: "Settings", icon: Settings },
+];
+
+type SidebarContentProps = {
+  compact?: boolean;
+  showCollapseToggle?: boolean;
+  isTabletExpanded?: boolean;
+  onToggleTabletExpand?: () => void;
+  onNavigate?: () => void;
+  onClose?: () => void;
+};
+
+function SidebarContent({
+  compact = false,
+  showCollapseToggle = false,
+  isTabletExpanded = false,
+  onToggleTabletExpand,
+  onNavigate,
+  onClose,
+}: SidebarContentProps) {
+  const toggleLabel = isTabletExpanded ? "Collapse sidebar" : "Expand sidebar";
+
+  return (
+    <div className="flex h-full flex-col bg-white">
+      <div
+        className={`flex h-20 items-center border-b border-orange-100 ${
+          compact ? "justify-center px-3" : onClose ? "justify-between px-4" : "px-6"
+        }`}
+      >
+        <div className="flex items-center gap-3">
+          <span className="grid h-10 w-10 place-items-center rounded-full bg-orange-500 text-white shadow-sm">
+            <QrCode className="h-5 w-5" strokeWidth={2} />
+          </span>
+          {!compact && (
+            <span className="text-xl font-extrabold text-slate-900">
+              Table<span className="text-orange-500">Tap</span>
+            </span>
+          )}
+        </div>
+
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-2 text-slate-500 transition hover:bg-orange-50 hover:text-orange-600"
+            aria-label="Close sidebar"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        )}
+      </div>
+
+      {showCollapseToggle && (
+        <div className={`flex px-4 pt-3 ${compact ? "justify-center" : "justify-end"}`}>
+          <button
+            type="button"
+            onClick={onToggleTabletExpand}
+            className="rounded-lg p-2 text-slate-500 transition hover:bg-orange-50 hover:text-orange-600"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+          >
+            {isTabletExpanded ? (
+              <PanelLeftClose className="h-5 w-5" strokeWidth={1.8} />
+            ) : (
+              <PanelLeftOpen className="h-5 w-5" strokeWidth={1.8} />
+            )}
+          </button>
+        </div>
+      )}
+
+      <nav
+        className={`flex-1 py-4 ${compact ? "px-2" : "px-4"}`}
+        aria-label="Restaurant navigation"
+      >
+        {!compact && (
+          <p className="px-3 pb-3 text-xs font-semibold uppercase tracking-widest text-slate-400">
+            Restaurant
+          </p>
+        )}
+
+        <div className="space-y-1">
+          {navItems.map(({ label, icon: Icon, active }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={onNavigate}
+              title={compact ? label : undefined}
+              aria-label={compact ? label : undefined}
+              className={`flex w-full items-center rounded-xl py-3 text-sm font-medium transition ${
+                compact ? "justify-center" : "gap-3 px-3"
+              } ${
+                active
+                  ? "bg-orange-50 text-orange-600 shadow-sm"
+                  : "text-slate-600 hover:bg-orange-50 hover:text-orange-600"
+              }`}
+              aria-current={active ? "page" : undefined}
+            >
+              <Icon className="h-5 w-5 shrink-0" strokeWidth={1.8} />
+              {!compact && label}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      <div className={`border-t border-orange-100 ${compact ? "p-2" : "p-4"}`}>
+        <button
+          type="button"
+          onClick={onNavigate}
+          title={compact ? "Logout" : undefined}
+          aria-label={compact ? "Logout" : undefined}
+          className={`flex w-full items-center rounded-xl py-3 text-sm font-medium text-slate-600 transition hover:bg-red-50 hover:text-red-600 ${
+            compact ? "justify-center" : "gap-3 px-3"
+          }`}
+        >
+          <LogOut className="h-5 w-5 shrink-0" strokeWidth={1.8} />
+          {!compact && "Logout"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+type SidebarProps = {
+  isOpen: boolean;
+  onClose: () => void;
+  isTabletExpanded: boolean;
+  onToggleTabletExpand: () => void;
+};
+
+const Sidebar = ({
+  isOpen,
+  onClose,
+  isTabletExpanded,
+  onToggleTabletExpand,
+}: SidebarProps) => (
+  <>
+    <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 border-r border-orange-100 bg-white lg:block">
+      <SidebarContent />
+    </aside>
+
+    <aside
+      className={`fixed inset-y-0 left-0 z-40 hidden border-r border-orange-100 bg-white transition-all duration-200 md:block lg:hidden ${
+        isTabletExpanded ? "w-64" : "w-20"
+      }`}
+    >
+      <SidebarContent
+        compact={!isTabletExpanded}
+        showCollapseToggle
+        isTabletExpanded={isTabletExpanded}
+        onToggleTabletExpand={onToggleTabletExpand}
+      />
+    </aside>
+
+    <div
+      className={`fixed inset-0 z-50 md:hidden ${isOpen ? "" : "pointer-events-none"}`}
+      aria-hidden={!isOpen}
+    >
+      <button
+        type="button"
+        aria-label="Close sidebar"
+        onClick={onClose}
+        className={`absolute inset-0 bg-slate-900/40 transition-opacity duration-200 ${
+          isOpen ? "opacity-100" : "opacity-0"
+        }`}
+      />
+      <aside
+        id="restaurant-sidebar"
+        className={`absolute inset-y-0 left-0 w-72 max-w-full bg-white shadow-xl transition-transform duration-200 ${
+          isOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        <SidebarContent onNavigate={onClose} onClose={onClose} />
+      </aside>
+    </div>
+  </>
+);
+
+export default Sidebar;

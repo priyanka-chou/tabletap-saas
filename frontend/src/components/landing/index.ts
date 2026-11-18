@@ -1,0 +1,7 @@
+export { default as CTABanner } from './CTABanner'
+export { default as FeatureStrip } from './FeatureStrip'
+export { default as Footer } from './Footer'
+export { default as Hero } from './Hero'
+export { default as HowItWorks } from './HowItWorks'
+export { default as Navbar } from './Navbar'
+export { default as Pricing } from './Pricing'
