@@ -1,0 +1,12 @@
+// The datasource tells Prisma which database engine to use.
+// PostgreSQL is selected here; connection details are configured separately.
+datasource db {
+  provider = "postgresql"
+}
+
+// The generator turns this schema into a typed Prisma Client for the app.
+// Output lives outside src/ so the existing TypeScript build stays unchanged.
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
