@@ -1,12 +1,26 @@
-import cookieParser from 'cookie-parser';
-import cors from 'cors';
-import express from 'express';
+import cookieParser from "cookie-parser";
+import cors from "cors";
+import express from "express";
+import path from "path";
+import rateLimit from "express-rate-limit";
+
+import authRouter from "./routes/auth.routes.js";
+import menuRoutes from "./routes/menu.routes.js";
+import restaurantRouter from "./routes/restaurant.routes.js";
+import subscriptionRouter from "./routes/subscription.routes.js";
+import tablesRouter from "./routes/tables.routes.js";
+import ordersRouter from "./routes/orders.routes.js";
+import staffRouter from "./routes/staff.routes.js";
+import reportsRouter from "./routes/reports.routes.js";
+import dashboardRouter from "./routes/dashboard.routes.js";
+import publicRouter from "./routes/public.routes.js";
+import { errorHandler } from "./middlewares/error.middleware.js";
 
 const app = express();
 
 app.use(
   cors({
-    origin: process.env.CORS_ORIGIN?.split(',') ?? true,
+    origin: process.env.CORS_ORIGIN?.split(",") ?? true,
     credentials: true,
   }),
 );
@@ -14,12 +28,52 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
-app.get('/health', (_request, response) => {
+app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
+
+app.use("/api/menu", menuRoutes);
+
+app.get("/health", (_request, response) => {
   response.status(200).json({
-    status: 'ok',
+    status: "ok",
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),
   });
 });
+
+// Throttle the whole /api/auth group (100 req / 15 min per IP) to slow
+// down OTP-flooding / password-reset abuse, but never the /me endpoint —
+// it is how the frontend hydrates its session on every protected page and
+// must stay fast.
+app.use(
+  "/api/auth",
+  rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    limit: 100,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    skip: (req) => req.path.endsWith("/me"),
+  }),
+);
+app.use("/api/auth", authRouter);
+app.use("/api/restaurants", restaurantRouter);
+app.use("/api", subscriptionRouter);
+app.use("/api/tables", tablesRouter);
+app.use("/api/orders", ordersRouter);
+app.use("/api/staff", staffRouter);
+app.use("/api/reports", reportsRouter);
+app.use("/api/dashboard", dashboardRouter);
+// Public (unauthenticated) customer-facing surface
+app.use("/api/public", publicRouter);
+
+// 404 catch-all — must come after all route definitions.
+app.use((_req, res) => {
+  res.status(404).json({
+    success: false,
+    message: "Route not found",
+  });
+});
+
+// Global error handler — must be registered last.
+app.use(errorHandler);
 
 export default app;

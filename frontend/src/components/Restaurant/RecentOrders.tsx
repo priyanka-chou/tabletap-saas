@@ -1,53 +1,8 @@
 import { ClipboardList } from "lucide-react";
 import DashboardPanel from "./DashboardPanel";
+import type { DashboardRecentOrder } from "../../services/dashboardApi";
 
 type OrderStatus = "Preparing" | "Ready" | "Served";
-
-type Order = {
-  id: string;
-  customer: string;
-  items: string;
-  amount: string;
-  status: OrderStatus;
-};
-
-const orders: Order[] = [
-  {
-    id: "#ORD-1042",
-    customer: "Aarav Sharma",
-    items: "2x Butter Chicken, 1x Naan",
-    amount: "₹840",
-    status: "Preparing",
-  },
-  {
-    id: "#ORD-1041",
-    customer: "Neha Patel",
-    items: "1x Paneer Tikka, 2x Roti",
-    amount: "₹560",
-    status: "Ready",
-  },
-  {
-    id: "#ORD-1040",
-    customer: "Rohit Verma",
-    items: "1x Chicken Biryani, 1x Raita",
-    amount: "₹420",
-    status: "Served",
-  },
-  {
-    id: "#ORD-1039",
-    customer: "Sanya Mehta",
-    items: "3x Margherita Pizza",
-    amount: "₹1,050",
-    status: "Ready",
-  },
-  {
-    id: "#ORD-1038",
-    customer: "Kabir Khan",
-    items: "2x Masala Dosa, 1x Chutney",
-    amount: "₹390",
-    status: "Served",
-  },
-];
 
 const statusStyles: Record<OrderStatus, string> = {
   Preparing: "bg-amber-50 text-amber-700",
@@ -55,48 +10,96 @@ const statusStyles: Record<OrderStatus, string> = {
   Served: "bg-emerald-50 text-emerald-700",
 };
 
-const RecentOrders = () => (
+interface RecentOrdersProps {
+  orders: DashboardRecentOrder[];
+}
+
+/** Map the backend's wider status set to the UI's 3-state badge. */
+function toUiStatus(status: string): OrderStatus {
+  switch (status) {
+    case "New":
+    case "Preparing":
+      return "Preparing";
+    case "Ready":
+      return "Ready";
+    case "Served":
+    case "Completed":
+      return "Served";
+    default:
+      return "Preparing";
+  }
+}
+
+const formatInr = (n: number) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(n);
+
+const formatTime = (iso: string): string => {
+  try {
+    return new Date(iso).toLocaleTimeString("en-IN", {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+};
+
+const RecentOrders = ({ orders }: RecentOrdersProps) => (
   <DashboardPanel
     title="Recent Orders"
-    subtitle="Latest orders at The Food Corner"
+    subtitle="Latest orders at your restaurant"
     icon={ClipboardList}
   >
-    <ul className="divide-y divide-orange-50">
-      {orders.map((order) => (
-        <li
-          key={order.id}
-          className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0"
-        >
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-bold text-slate-900">{order.id}</span>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                  statusStyles[order.status]
-                }`}
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                {order.status}
-              </span>
-            </div>
-
-            <p className="mt-1 truncate text-sm font-medium text-slate-700">
-              {order.customer}
-            </p>
-            <p
-              className="mt-0.5 truncate text-xs text-slate-500"
-              title={order.items}
+    {orders.length === 0 ? (
+      <p className="py-4 text-center text-sm font-medium text-slate-400">
+        No orders yet.
+      </p>
+    ) : (
+      <ul className="divide-y divide-orange-50">
+        {orders.map((order) => {
+          const uiStatus = toUiStatus(order.status);
+          return (
+            <li
+              key={order.id}
+              className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0"
             >
-              {order.items}
-            </p>
-          </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-bold text-slate-900">
+                    #{order.number}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                      statusStyles[uiStatus]
+                    }`}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                    {uiStatus}
+                  </span>
+                </div>
+                <p className="mt-1 truncate text-xs text-slate-500">
+                  {formatTime(order.placedAt)}
+                </p>
+                <p
+                  className="mt-0.5 truncate text-xs text-slate-500"
+                  title={order.itemsSummary}
+                >
+                  {order.itemsSummary || "No items"}
+                </p>
+              </div>
 
-          <span className="shrink-0 whitespace-nowrap text-sm font-extrabold text-slate-900 sm:text-base">
-            {order.amount}
-          </span>
-        </li>
-      ))}
-    </ul>
+              <span className="shrink-0 whitespace-nowrap text-sm font-extrabold text-slate-900 sm:text-base">
+                {formatInr(order.total)}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    )}
   </DashboardPanel>
 );
 

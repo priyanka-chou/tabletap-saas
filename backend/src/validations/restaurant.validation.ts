@@ -1,0 +1,212 @@
+import { ValidationError } from "../middlewares/error.middleware.js";
+
+/**
+ * Validates the PUT /restaurants/me body.
+ *
+ * All fields are optional; a value that is present must be a string (or
+ * explicit null to clear the field).
+ */
+export function validateUpdateRestaurant(body: unknown): {
+  name?: string;
+  phone?: string | null;
+  address?: string | null;
+  logoUrl?: string | null;
+} {
+  if (body === null || typeof body !== "object") {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+
+  const raw = body as Record<string, unknown>;
+
+  const result: {
+    name?: string;
+    phone?: string | null;
+    address?: string | null;
+    logoUrl?: string | null;
+  } = {};
+
+  if (raw.name !== undefined) {
+    if (typeof raw.name !== "string" || raw.name.trim() === "") {
+      throw new ValidationError("name must be a non-empty string when provided");
+    }
+    result.name = raw.name.trim();
+  }
+  if (raw.phone !== undefined) {
+    if (raw.phone !== null && typeof raw.phone !== "string") {
+      throw new ValidationError("phone must be a string or null");
+    }
+    result.phone = raw.phone === null ? null : String(raw.phone).trim() || null;
+  }
+  if (raw.address !== undefined) {
+    if (raw.address !== null && typeof raw.address !== "string") {
+      throw new ValidationError("address must be a string or null");
+    }
+    result.address =
+      raw.address === null ? null : String(raw.address).trim() || null;
+  }
+  if (raw.logoUrl !== undefined) {
+    if (raw.logoUrl !== null && typeof raw.logoUrl !== "string") {
+      throw new ValidationError("logoUrl must be a string or null");
+    }
+    result.logoUrl =
+      raw.logoUrl === null ? null : String(raw.logoUrl).trim() || null;
+  }
+
+  return result;
+}
+
+/**
+ * Validates the POST /subscription/change body.
+ *
+ * Rules:
+ * - `planKey`: required, non-empty string
+ */
+export function validateChangeSubscription(body: unknown): { planKey: string } {
+  if (body === null || typeof body !== "object") {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+
+  const raw = body as Record<string, unknown>;
+
+  if (typeof raw.planKey !== "string" || raw.planKey.trim() === "") {
+    throw new ValidationError("planKey is required and must be a non-empty string");
+  }
+
+  return { planKey: raw.planKey.trim().toUpperCase() };
+}
+
+// ─── Settings (Restaurant.settings + operatingHours) ────────────────────
+
+/**
+ * Validates the PUT /restaurants/me/settings body.
+ *
+ * The settings object is stored as JSON on the Restaurant row so the UI can
+ * evolve without schema migrations. Only the known keys are validated; any
+ * extra keys are passed through (the JSON column accepts arbitrary shapes).
+ *
+ * `operatingHours` is a separate optional field on the same endpoint.
+ */
+
+export interface RestaurantSettingsInput {
+  currency?: string;
+  taxRate?: number; // 0..1
+  allowPreOrder?: boolean;
+  requireTip?: boolean;
+  [key: string]: unknown;
+}
+
+export interface OperatingHoursInput {
+  /** ISO time strings "HH:MM" or null to clear. */
+  open?: string | null;
+  close?: string | null;
+}
+
+const CURRENCIES = ["INR", "USD", "EUR"] as const;
+
+function coerceBoolean(raw: unknown, field: string, required: boolean): boolean {
+  if (raw === undefined) {
+    if (required) {
+      throw new ValidationError(`${field} is required and must be a boolean`);
+    }
+    throw new ValidationError(`${field} must be a boolean when provided`);
+  }
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "string") {
+    if (raw.trim() === "true") return true;
+    if (raw.trim() === "false") return false;
+  }
+  throw new ValidationError(`${field} must be a boolean`);
+}
+
+function coerceTaxRate(raw: unknown, field: string, required: boolean): number {
+  if (raw === undefined) {
+    if (required) {
+      throw new ValidationError(`${field} is required and must be a number between 0 and 1`);
+    }
+    throw new ValidationError(`${field} must be a number when provided`);
+  }
+  let value: number;
+  if (typeof raw === "number") {
+    value = raw;
+  } else if (typeof raw === "string") {
+    if (raw.trim() === "") {
+      throw new ValidationError(`${field} must be a number between 0 and 1`);
+    }
+    value = Number(raw);
+  } else {
+    throw new ValidationError(`${field} must be a number`);
+  }
+  if (Number.isNaN(value) || value < 0 || value > 1) {
+    throw new ValidationError(`${field} must be between 0 and 1 (e.g. 0.18 for 18%)`);
+  }
+  return value;
+}
+
+function coerceTime(raw: unknown, field: string): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) {
+    throw new ValidationError(`${field} must be an HH:MM time string (24h)`);
+  }
+  return raw;
+}
+
+export function validateRestaurantSettings(body: unknown): {
+  settings: RestaurantSettingsInput;
+  operatingHours?: OperatingHoursInput;
+} {
+  if (body === null || typeof body !== "object") {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+  const raw = body as Record<string, unknown>;
+
+  const settings: RestaurantSettingsInput = {};
+  if (raw.currency !== undefined) {
+    if (typeof raw.currency !== "string" || !(CURRENCIES as readonly string[]).includes(raw.currency)) {
+      throw new ValidationError("currency must be one of: " + CURRENCIES.join(", "));
+    }
+    settings.currency = raw.currency;
+  }
+  if (raw.taxRate !== undefined) {
+    settings.taxRate = coerceTaxRate(raw.taxRate, "taxRate", false);
+  }
+  if (raw.allowPreOrder !== undefined) {
+    settings.allowPreOrder = coerceBoolean(raw.allowPreOrder, "allowPreOrder", false);
+  }
+  if (raw.requireTip !== undefined) {
+    settings.requireTip = coerceBoolean(raw.requireTip, "requireTip", false);
+  }
+  // Pass through any other unknown keys so the UI can add fields later
+  // without a backend change.
+  for (const [key, value] of Object.entries(raw)) {
+    if (
+      key !== "currency" &&
+      key !== "taxRate" &&
+      key !== "allowPreOrder" &&
+      key !== "requireTip" &&
+      key !== "operatingHours" &&
+      value !== undefined
+    ) {
+      settings[key] = value;
+    }
+  }
+
+  let operatingHours: OperatingHoursInput | undefined;
+  if (raw.operatingHours !== undefined) {
+    if (raw.operatingHours === null) {
+      operatingHours = { open: null, close: null };
+    } else if (typeof raw.operatingHours === "object" && raw.operatingHours !== null) {
+      const hours = raw.operatingHours as Record<string, unknown>;
+      operatingHours = {};
+      if (hours.open !== undefined) {
+        operatingHours.open = coerceTime(hours.open, "operatingHours.open") ?? null;
+      }
+      if (hours.close !== undefined) {
+        operatingHours.close = coerceTime(hours.close, "operatingHours.close") ?? null;
+      }
+    } else {
+      throw new ValidationError("operatingHours must be an object with open/close times");
+    }
+  }
+
+  return { settings, operatingHours };
+}

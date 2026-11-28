@@ -1,0 +1,198 @@
+import {
+  orderRepository,
+  type CreateOrderData,
+  type CreateOrderItem,
+} from "../repositories/orders.repository.js";
+import { tableRepository } from "../repositories/tables.repository.js";
+import { restaurantRepository } from "../repositories/restaurant.repository.js";
+import type { Order } from "../generated/prisma/client.js";
+import { AppError } from "../error/AppError.js";
+import {
+  assertValidTransition,
+  type OrderStatus,
+} from "../validations/orders.validation.js";
+import type {
+  CreateOrderInput,
+  UpdateOrderStatusInput,
+} from "../validations/orders.validation.js";
+
+/**
+ * Orders service — business rules for the Orders module.
+ *
+ * - Order numbers are per-restaurant, monotonically increasing.
+ * - Tax is computed from the restaurant's settings.taxRate when the caller
+ *   does not pass an explicit taxRate.
+ * - Creating an order on a table marks the table "Occupied".
+ * - Completing or cancelling an order releases the table to "Available".
+ */
+
+// ─── Read ─────────────────────────────────────────────────────────────────
+
+/**
+ * List orders for a restaurant, newest first. Optionally filter by status
+ * and/or cap the result set.
+ */
+export async function getOrders(
+  restaurantId: string,
+  options?: { status?: string; limit?: number },
+): Promise<Order[]> {
+  return orderRepository.findManyByRestaurantId(restaurantId, options);
+}
+
+/**
+ * Fetch a single order with its items and table number.
+ *
+ * @throws AppError (404) when the order does not exist or belongs to a
+ *   different restaurant.
+ */
+export async function getOrder(
+  restaurantId: string,
+  id: string,
+): Promise<Order> {
+  const order = await orderRepository.findOrderWithItems(restaurantId, id);
+  if (!order) {
+    throw new AppError("Order not found", 404);
+  }
+  return order;
+}
+
+// ─── Create ───────────────────────────────────────────────────────────────
+
+/**
+ * Create a new order.
+ *
+ * Steps:
+ * 1. Resolve the restaurant (404 if missing).
+ * 2. If a tableId is supplied, verify the table belongs to this restaurant
+ *    and set it to "Occupied".
+ * 3. Compute the next order number for the restaurant.
+ * 4. Compute subtotal, tax, discount, total.
+ * 5. Persist in a single transaction (order + items).
+ * 6. If the table was set to Occupied and the transaction fails, the
+ *    transaction rollback leaves the table unchanged (good — the create
+ *    was not committed).
+ *
+ * @returns the created order row (without items; the items are persisted
+ *   in the same transaction).
+ *
+ * @throws AppError (404) when the restaurant or table does not exist.
+ */
+export async function createOrder(
+  restaurantId: string,
+  input: CreateOrderInput,
+): Promise<Order> {
+  const restaurant = await restaurantRepository.findRestaurantById(
+    restaurantId,
+  );
+  if (!restaurant) {
+    throw new AppError("Restaurant not found", 404);
+  }
+
+  // Resolve tax rate: explicit input wins, else the restaurant's setting.
+  const settingsTaxRate =
+    restaurant.settings && typeof restaurant.settings === "object"
+      ? (restaurant.settings as { taxRate?: number }).taxRate
+      : undefined;
+  const taxRate = input.taxRate ?? settingsTaxRate ?? 0;
+  const discount = input.discount ?? 0;
+
+  // Verify the table belongs to this restaurant (if provided).
+  let tableId: string | null | undefined;
+  if (input.tableId) {
+    const table = await tableRepository.findTableByRestaurantAndId(
+      restaurantId,
+      input.tableId,
+    );
+    if (!table) {
+      throw new AppError("Table not found", 404);
+    }
+    tableId = table.id;
+  }
+
+  // Compute totals.
+  const subtotal = input.items.reduce(
+    (sum, item) => sum + item.price * item.quantity,
+    0,
+  );
+  const tax = Math.round(subtotal * taxRate);
+  const total = Math.max(0, subtotal + tax - discount);
+
+  const number = await orderRepository.nextOrderNumber(restaurantId);
+
+  const createData: CreateOrderData = {
+    tableId: tableId ?? null,
+    number,
+    status: "New",
+    subtotal,
+    tax,
+    discount,
+    total,
+    paymentMethod: input.paymentMethod,
+    notes: input.notes,
+    items: input.items as CreateOrderItem[],
+  };
+
+  // Persist the order + items atomically (the repository wraps this in a
+  // transaction). If the table was supplied, mark it Occupied afterwards;
+  // the order row already exists at this point, so a failure here leaves a
+  // valid order in the DB with a table that is not flipped — the table
+  // state is the more "recoverable" side.
+  const order = await orderRepository.create(restaurantId, createData);
+
+  if (tableId) {
+    await tableRepository.update(restaurantId, tableId, { status: "Occupied" });
+  }
+
+  return order;
+}
+
+// ─── Status transitions ───────────────────────────────────────────────────
+
+/**
+ * Move an order to a new status in the kitchen workflow.
+ *
+ * Legal forward steps: New → Preparing → Ready → Served → Completed.
+ * Cancellation: any non-terminal status → Cancelled.
+ * Terminal statuses: Completed, Cancelled.
+ *
+ * Side effects:
+ * - When the order reaches a terminal state (Completed or Cancelled), the
+ *   linked table (if any) is released to "Available".
+ * - When the status is "Completed", completedAt is set.
+ *
+ * @throws AppError (404) when the order does not exist or belongs to a
+ *   different restaurant.
+ * @throws ValidationError (400) when the transition is not legal.
+ */
+export async function updateOrderStatus(
+  restaurantId: string,
+  id: string,
+  input: UpdateOrderStatusInput,
+): Promise<Order> {
+  const order = await orderRepository.findOrderWithItems(restaurantId, id);
+  if (!order) {
+    throw new AppError("Order not found", 404);
+  }
+
+  assertValidTransition(order.status as OrderStatus, input.status);
+
+  const isTerminal =
+    input.status === "Completed" || input.status === "Cancelled";
+
+  const data: Record<string, unknown> = { status: input.status };
+  if (input.paymentMethod) data.paymentMethod = input.paymentMethod;
+  if (input.paymentStatus) data.paymentStatus = input.paymentStatus;
+  if (input.status === "Completed") {
+    data.completedAt = new Date();
+  }
+  if (isTerminal && order.tableId) {
+    // Release the table back to Available when the order is settled.
+    await tableRepository.update(
+      restaurantId,
+      order.tableId,
+      { status: "Available" },
+    );
+  }
+
+  return orderRepository.update(restaurantId, id, data);
+}

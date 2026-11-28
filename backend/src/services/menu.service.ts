@@ -1,0 +1,183 @@
+import type { MenuItem } from "../generated/prisma/client.js";
+import {
+  menuRepository,
+  type CreateMenuItemData,
+  type UpdateMenuItemData,
+} from "../repositories/menu.repository.js";
+import { AppError } from "../error/AppError.js";
+
+/**
+ * Menu item service — business rules for CRUD on menu items.
+ *
+ * This module sits between the controller and the repository:
+ *
+ * - The controller hands it already-validated payloads (from
+ *   `menu.validation.ts`) and an authenticated `restaurantId`.
+ * - It performs ownership checks against the repository and throws
+ *   `AppError` on any missing / foreign-restaurant resource.
+ * - It does not touch Prisma directly, does not read `req`/`res`, and
+ *   does not re-validate input.
+ */
+
+// ─── Public types ──────────────────────────────────────────────────────────
+
+/** Result returned by `deleteMenuItem`. */
+export interface DeleteMenuItemResult {
+  id: string;
+  deleted: boolean;
+}
+
+// ─── Read ─────────────────────────────────────────────────────────────────
+
+/**
+ * List every menu item that belongs to the given restaurant.
+ *
+ * The repository scopes the query by `restaurantId`, so a caller can never
+ * see another restaurant's items.
+ *
+ * @param restaurantId the owner's restaurant id (from the authenticated
+ *   user's JWT, resolved by the controller).
+ * @returns every MenuItem row for that restaurant, newest first.
+ */
+export async function getMenuItems(restaurantId: string): Promise<MenuItem[]> {
+  return menuRepository.findManyByRestaurantId(restaurantId);
+}
+
+// ─── Create ────────────────────────────────────────────────────────────────
+
+/**
+ * Create a new menu item for the given restaurant.
+ *
+ * `data` is the fully-validated create payload from
+ * `validateCreateMenuItem` — every field is concrete (no undefineds), so
+ * the service passes it through to the repository without defaulting.
+ *
+ * @param restaurantId the owner's restaurant id.
+ * @param data         validated create payload.
+ * @returns the newly created MenuItem row.
+ *
+ * @throws AppError (404) when the restaurant does not exist (the FK will
+ *   refuse the insert; Prisma surfaces this as P2003 which the global
+ *   error middleware maps to a 404-equivalent).
+ */
+export async function createMenuItem(
+  restaurantId: string,
+  data: CreateMenuItemData,
+): Promise<MenuItem> {
+  return menuRepository.create(restaurantId, data);
+}
+
+// ─── Update ────────────────────────────────────────────────────────────────
+
+/**
+ * Update an existing menu item, only when it belongs to the given
+ * restaurant.
+ *
+ * Steps:
+ * 1. Look the item up with `findMenuItemByRestaurantAndId` — a scoped
+ *    query that returns `null` for both "does not exist" and "belongs to
+ *    another restaurant". The caller cannot tell the two cases apart,
+ *    which is intentional (prevents item enumeration across accounts).
+ * 2. If not found → 404.
+ * 3. Delegate the write to the repository.
+ *
+ * `data` is the partially-populated update payload from
+ * `validateUpdateMenuItem`; only the fields the caller provided are
+ * written, all others keep their existing DB values.
+ *
+ * @param restaurantId the owner's restaurant id.
+ * @param id           the menu item id from the URL.
+ * @param data         validated update payload (may be empty).
+ * @returns the updated MenuItem row.
+ *
+ * @throws AppError (404) when the item is not found or belongs to a
+ *   different restaurant.
+ */
+export async function updateMenuItem(
+  restaurantId: string,
+  id: string,
+  data: UpdateMenuItemData,
+): Promise<MenuItem> {
+  const item = await menuRepository.findMenuItemByRestaurantAndId(
+    restaurantId,
+    id,
+  );
+  if (!item) {
+    throw new AppError("Menu item not found", 404);
+  }
+
+  return menuRepository.update(restaurantId, id, data);
+}
+
+// ─── Delete ────────────────────────────────────────────────────────────────
+
+/**
+ * Delete a menu item, only when it belongs to the given restaurant.
+ *
+ * Mirrors `updateMenuItem`'s ownership check (scoped lookup → 404 on
+ * miss), then delegates the write to the repository.
+ *
+ * @param restaurantId the owner's restaurant id.
+ * @param id           the menu item id from the URL.
+ * @returns a small confirmation payload suitable for the controller's
+ *   `successResponse` data slot.
+ *
+ * @throws AppError (404) when the item is not found or belongs to a
+ *   different restaurant.
+ */
+export async function deleteMenuItem(
+  restaurantId: string,
+  id: string,
+): Promise<DeleteMenuItemResult> {
+  const item = await menuRepository.findMenuItemByRestaurantAndId(
+    restaurantId,
+    id,
+  );
+  if (!item) {
+    throw new AppError("Menu item not found", 404);
+  }
+
+  await menuRepository.delete(restaurantId, id);
+
+  return { id, deleted: true };
+}
+
+// ─── Availability toggle ──────────────────────────────────────────────────
+
+/**
+ * Toggle a menu item's `available` flag, only when it belongs to the
+ * given restaurant.
+ *
+ * This is a fast-path wrapper around `updateMenuItem` that writes exactly
+ * one field — useful for the UI's inline "Available" switch without
+ * touching the rest of the item.
+ *
+ * Steps:
+ * 1. Scoped lookup (returns `null` for missing or foreign-restaurant
+ *    items) → 404 on miss.
+ * 2. Delegate to the repository with a `{ available }`-only payload.
+ *
+ * @param restaurantId the owner's restaurant id.
+ * @param id           the menu item id from the URL.
+ * @param available    the new availability state.
+ * @returns the updated MenuItem row (the caller can read `available`
+ *   back from it to optimistically revert on UI failure).
+ *
+ * @throws AppError (404) when the item is not found or belongs to a
+ *   different restaurant.
+ */
+export async function updateMenuItemAvailability(
+  restaurantId: string,
+  id: string,
+  available: boolean,
+): Promise<MenuItem> {
+  const item = await menuRepository.findMenuItemByRestaurantAndId(
+    restaurantId,
+    id,
+  );
+  if (!item) {
+    throw new AppError("Menu item not found", 404);
+  }
+
+  return menuRepository.update(restaurantId, id, { available });
+}

@@ -1,11 +1,45 @@
 import { Bell, ChevronDown, Menu } from "lucide-react";
+import type { AuthUser } from "../../services/authApi";
+
+// ── Role label mapping ──────────────────────────────────────────────────
+
+const ROLE_LABELS: Record<string, string> = {
+  RESTAURANT_OWNER: "Restaurant Owner",
+  ADMIN: "Admin",
+};
+
+const roleLabel = (role: string): string =>
+  ROLE_LABELS[role] ?? role.replace(/_/g, " ");
+
+// ── Props ───────────────────────────────────────────────────────────────
 
 type HeaderProps = {
   isSidebarOpen: boolean;
   onMenuClick: () => void;
+  user: AuthUser | null;
+  isLoading: boolean;
 };
 
-const Header = ({ isSidebarOpen, onMenuClick }: HeaderProps) => (
+// ── Loading skeleton ────────────────────────────────────────────────────
+
+const UserSkeleton = () => (
+  <div
+    className="flex animate-pulse items-center gap-2 rounded-full border border-orange-100 py-1 pl-1 pr-2 sm:pr-3"
+    aria-label="Loading user"
+  >
+    <span className="grid h-9 w-9 place-items-center rounded-full bg-orange-100">
+      <span className="h-4 w-4 rounded-full bg-orange-200" />
+    </span>
+    <div className="hidden sm:block">
+      <span className="block h-3 w-16 rounded bg-slate-200" />
+      <span className="mt-1.5 block h-2.5 w-24 rounded bg-slate-100" />
+    </div>
+  </div>
+);
+
+// ── Component ───────────────────────────────────────────────────────────
+
+const Header = ({ isSidebarOpen, onMenuClick, user, isLoading }: HeaderProps) => (
   <header className="sticky top-0 z-30 flex h-20 items-center justify-between border-b border-orange-100 bg-white/90 px-4 backdrop-blur sm:px-6">
     <div className="flex items-center gap-3">
       <button
@@ -24,7 +58,7 @@ const Header = ({ isSidebarOpen, onMenuClick }: HeaderProps) => (
           Restaurant Panel
         </p>
         <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">
-          The Food Corner
+          {user?.restaurantName ?? "Loading…"}
         </h1>
       </div>
     </div>
@@ -39,16 +73,22 @@ const Header = ({ isSidebarOpen, onMenuClick }: HeaderProps) => (
         <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-orange-500 ring-2 ring-white" />
       </button>
 
-      <div className="flex items-center gap-2 rounded-full border border-orange-100 py-1 pl-1 pr-2 sm:pr-3">
-        <span className="grid h-9 w-9 place-items-center rounded-full bg-orange-100 text-sm font-bold text-orange-700">
-          P
-        </span>
-        <div className="hidden sm:block">
-          <p className="text-sm font-semibold text-slate-900">Priyanka</p>
-          <p className="text-xs text-slate-500">Restaurant Owner</p>
+      {isLoading || !user ? (
+        <UserSkeleton />
+      ) : (
+        <div className="flex items-center gap-2 rounded-full border border-orange-100 py-1 pl-1 pr-2 sm:pr-3">
+          <span className="grid h-9 w-9 place-items-center rounded-full bg-orange-100 text-sm font-bold text-orange-700">
+            {user.name.charAt(0).toUpperCase()}
+          </span>
+          <div className="hidden sm:block">
+            <p className="text-sm font-semibold text-slate-900">{user.name}</p>
+            <p className="text-xs text-slate-500">
+              {roleLabel(user.role)}
+            </p>
+          </div>
+          <ChevronDown className="hidden h-4 w-4 text-slate-400 sm:block" />
         </div>
-        <ChevronDown className="hidden h-4 w-4 text-slate-400 sm:block" />
-      </div>
+      )}
     </div>
   </header>
 );

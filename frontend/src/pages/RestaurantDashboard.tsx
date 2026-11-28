@@ -1,51 +1,66 @@
-import { useState } from "react";
-import Header from "../components/Restaurant/Header";
+import { useCallback, useEffect, useState } from "react";
+import {
+  getDashboard,
+  toDashboardApiError,
+  type DashboardData,
+} from "../services/dashboardApi";
 import RecentOrders from "../components/Restaurant/RecentOrders";
-import Sidebar from "../components/Restaurant/Sidebar";
 import StatsCards from "../components/Restaurant/StatsCards";
 import TopSellingItems from "../components/Restaurant/TopSellingItems";
 
-const RestaurantDashboard = () => {
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [isTabletExpanded, setIsTabletExpanded] = useState(false);
+const Dashboard = () => {
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [pageError, setPageError] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const fetchDashboard = useCallback(() => {
+    setLoading(true);
+    setPageError("");
+    getDashboard()
+      .then((d) => setData(d))
+      .catch((err) => setPageError(toDashboardApiError(err).message))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    fetchDashboard();
+  }, [fetchDashboard]);
 
   return (
-    <div
-      className={`min-h-screen bg-[#fffaf5] text-slate-900 ${
-        isTabletExpanded ? "md:pl-64" : "md:pl-20"
-      } lg:pl-64`}
-    >
-      <Sidebar
-        isOpen={isSidebarOpen}
-        onClose={() => setIsSidebarOpen(false)}
-        isTabletExpanded={isTabletExpanded}
-        onToggleTabletExpand={() => setIsTabletExpanded((expanded) => !expanded)}
-      />
+    <>
+      <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">
+        Welcome back 👋
+      </h1>
+      <p className="mt-3 text-base text-slate-600 sm:text-lg">
+        Here&apos;s what&apos;s happening at your restaurant today.
+      </p>
 
-      <div>
-        <Header
-          isSidebarOpen={isSidebarOpen}
-          onMenuClick={() => setIsSidebarOpen(true)}
-        />
-
-        <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">
-            Welcome back 👋
-          </h1>
-          <p className="mt-3 text-base text-slate-600 sm:text-lg">
-            Here&apos;s what&apos;s happening at The Food Corner today.
-          </p>
-
-          <StatsCards />
+      {pageError ? (
+        <div
+          role="alert"
+          className="mt-6 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+        >
+          <span>{pageError}</span>
+          <button
+            type="button"
+            onClick={fetchDashboard}
+            className="rounded-lg bg-red-600 px-3 py-1 text-xs font-bold text-white hover:bg-red-700"
+          >
+            Retry
+          </button>
+        </div>
+      ) : loading ? null : (
+        <>
+          <StatsCards onRetry={fetchDashboard} />
 
           <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <RecentOrders />
-            <TopSellingItems />
+            <RecentOrders orders={data?.recentOrders ?? []} />
+            <TopSellingItems items={data?.topItems ?? []} />
           </div>
-        </main>
-      </div>
-    </div>
+        </>
+      )}
+    </>
   );
 };
 
-export default RestaurantDashboard;
+export default Dashboard;

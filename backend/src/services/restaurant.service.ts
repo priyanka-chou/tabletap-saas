@@ -1,0 +1,285 @@
+import { prisma } from "../config/prisma.js";
+import type {
+  Plan,
+  PlanKey,
+  Restaurant,
+  Subscription,
+} from "../generated/prisma/client.js";
+import { restaurantRepository } from "../repositories/restaurant.repository.js";
+import { AppError } from "../error/AppError.js";
+
+// ─── Public types ──────────────────────────────────────────────────────────
+
+export interface UpdateRestaurantInput {
+  name?: string;
+  phone?: string | null;
+  address?: string | null;
+  logoUrl?: string | null;
+}
+
+export interface MeResult {
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    restaurantName?: string;
+    createdAt: string;
+  };
+  restaurant: Restaurant | null;
+  subscription: (Subscription & { plan: Plan }) | null;
+}
+
+// ─── Restaurant ───────────────────────────────────────────────────────────
+
+/**
+ * Fetch the authenticated owner's restaurant by user id.
+ *
+ * @throws AppError (404) if the owner has no restaurant yet.
+ */
+export async function getMyRestaurant(userId: string): Promise<Restaurant> {
+  const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
+  if (!restaurant) {
+    throw new AppError("Restaurant not found", 404);
+  }
+  return restaurant;
+}
+
+/**
+ * Update the authenticated owner's restaurant.
+ *
+ * - Validates + trims the incoming fields.
+ * - Regenerates the slug (with a uniqueness suffix) only when the name
+ *   changes, so an unchanged name keeps its existing slug.
+ *
+ * @throws AppError (404) if the owner has no restaurant.
+ */
+export async function updateMyRestaurant(
+  userId: string,
+  input: UpdateRestaurantInput,
+): Promise<Restaurant> {
+  const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
+  if (!restaurant) {
+    throw new AppError("Restaurant not found", 404);
+  }
+
+  const data: {
+    name?: string;
+    phone?: string | null;
+    address?: string | null;
+    logoUrl?: string | null;
+    slug?: string;
+  } = {};
+
+  // Contact / branding fields — only set when the caller actually passed
+  // a value (an explicit null means "clear this field").
+  if (input.phone !== undefined) data.phone = input.phone;
+  if (input.address !== undefined) data.address = input.address;
+  if (input.logoUrl !== undefined) data.logoUrl = input.logoUrl;
+
+  // Name change → re-slug so the slug stays consistent with the new name.
+  if (
+    input.name !== undefined &&
+    input.name.trim() !== "" &&
+    input.name !== restaurant.name
+  ) {
+    data.name = input.name.trim();
+    data.slug = await buildUniqueSlug(input.name, restaurant.id);
+  }
+
+  return restaurantRepository.updateRestaurant(restaurant.id, data);
+}
+
+/**
+ * Build a unique slug from a restaurant name, skipping the caller's own
+ * row so a rename to the same name does not collide with itself.
+ */
+async function buildUniqueSlug(name: string, restaurantId: string): Promise<string> {
+  const base = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const slug = base || "restaurant";
+
+  const clash = await restaurantRepository.findRestaurantBySlug(slug);
+  if (!clash || clash.id === restaurantId) return slug;
+
+  let i = 2;
+  for (;;) {
+    const candidate = `${slug}-${i}`;
+    const stillTaken = await restaurantRepository.findRestaurantBySlug(candidate);
+    if (!stillTaken || stillTaken.id === restaurantId) return candidate;
+    i += 1;
+  }
+}
+
+// ─── Plans ────────────────────────────────────────────────────────────────
+
+/**
+ * Return every plan in the catalog, ordered by price.
+ */
+export async function listPlans(): Promise<Plan[]> {
+  return restaurantRepository.findPlans();
+}
+
+// ─── Subscription ─────────────────────────────────────────────────────────
+
+export interface SubscriptionView {
+  status: "TRIALING" | "ACTIVE" | "EXPIRED" | "CANCELLED";
+  planKey: PlanKey;
+  planName: string;
+  priceInr: number;
+  startsAt: string;
+  endsAt: string | null;
+  /** Whole days of trial/subscription remaining (0 if expired or paid). */
+  trialDaysRemaining: number;
+}
+
+/**
+ * Compute the current subscription view for the owner's restaurant.
+ *
+ * If the stored subscription has an `endsAt` in the past (or is in the
+ * EXPIRED / CANCELLED state), the status is reported as EXPIRED so the
+ * UI can prompt for an upgrade. Paid (ACTIVE) plans have no trial
+ * countdown, so trialDaysRemaining is 0.
+ *
+ * @throws AppError (404) if the owner has no restaurant or no subscription.
+ */
+export async function getMySubscription(userId: string): Promise<SubscriptionView> {
+  const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
+  if (!restaurant) {
+    throw new AppError("Restaurant not found", 404);
+  }
+
+  const sub = await restaurantRepository.findSubscriptionByRestaurantId(restaurant.id);
+  if (!sub) {
+    throw new AppError("No subscription found", 404);
+  }
+
+  const plan = await restaurantRepository.findPlanByKey(sub.planId as PlanKey);
+  if (!plan) {
+    throw new AppError("Plan not found", 404);
+  }
+
+  const now = Date.now();
+  const isExpired =
+    sub.status === "EXPIRED" ||
+    sub.status === "CANCELLED" ||
+    (sub.endsAt !== null && sub.endsAt.getTime() < now);
+
+  const status = isExpired ? "EXPIRED" : sub.status;
+
+  // Trial days remaining: only meaningful while still in TRIALING with an
+  // endsAt in the future. Paid plans always report 0.
+  let trialDaysRemaining = 0;
+  if (status === "TRIALING" && sub.endsAt !== null) {
+    trialDaysRemaining = Math.max(
+      0,
+      Math.ceil((sub.endsAt.getTime() - now) / (24 * 60 * 60 * 1000)),
+    );
+  }
+
+  return {
+    status,
+    planKey: plan.key,
+    planName: plan.name,
+    priceInr: plan.priceInr,
+    startsAt: sub.startsAt.toISOString(),
+    endsAt: sub.endsAt ? sub.endsAt.toISOString() : null,
+    trialDaysRemaining,
+  };
+}
+
+/**
+ * Switch the owner's subscription to a different plan.
+ *
+ * Payment is not wired up yet, so:
+ * - In production (NODE_ENV=production) this returns 501 with a clear
+ *   message — the billing flow must go through a real gateway.
+ * - In development the plan is switched directly (the subscription row is
+ *   updated to the new plan with an ACTIVE status and a 30-day window).
+ *
+ * @throws AppError (501) in production.
+ * @throws AppError (404) if the owner has no restaurant/subscription.
+ * @throws AppError (400) if the requested planKey is not a valid plan.
+ */
+export async function changeSubscription(
+  userId: string,
+  planKey: string,
+): Promise<SubscriptionView> {
+  // TODO: integrate a real payment gateway before enabling this in production.
+  if (process.env.NODE_ENV === "production") {
+    throw new AppError("Payments not enabled yet", 501);
+  }
+
+  const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
+  if (!restaurant) {
+    throw new AppError("Restaurant not found", 404);
+  }
+
+  const plan = await restaurantRepository.findPlanByKey(planKey as PlanKey);
+  if (!plan) {
+    throw new AppError("Unknown plan", 400);
+  }
+
+  const sub = await restaurantRepository.findSubscriptionByRestaurantId(restaurant.id);
+  if (!sub) {
+    throw new AppError("No subscription found", 404);
+  }
+
+  const now = new Date();
+  const isFree = plan.key === "FREE_TRIAL";
+  const status = isFree ? "TRIALING" : "ACTIVE";
+  const endsAt = isFree
+    ? new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000)
+    : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+  await restaurantRepository.updateSubscription(sub.id, {
+    planId: plan.id,
+    status,
+    startsAt: now,
+    endsAt,
+  });
+
+  return getMySubscription(userId);
+}
+
+// ─── /auth/me (user + restaurant + subscription) ─────────────────────────
+
+/**
+ * Assemble the GET /auth/me payload: the safe user record, their
+ * restaurant, and their current subscription (with plan).
+ *
+ * The user is always present (it came from the verified JWT); the
+ * restaurant + subscription are optional so the endpoint degrades
+ * gracefully if the data was removed.
+ */
+export async function getCurrentUserFull(
+  userId: string,
+): Promise<MeResult> {
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+  const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
+  const sub = restaurant
+    ? await restaurantRepository.findSubscriptionByRestaurantId(restaurant.id)
+    : null;
+  const subWithPlan = sub
+    ? await prisma.subscription.findUniqueOrThrow({
+        where: { id: sub.id },
+        include: { plan: true },
+      })
+    : null;
+
+  return {
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      restaurantName: restaurant?.name,
+      createdAt: user.createdAt.toISOString(),
+    },
+    restaurant: restaurant ?? null,
+    subscription: subWithPlan ?? null,
+  };
+}

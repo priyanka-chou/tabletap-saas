@@ -1,16 +1,64 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import LandingPage from "./pages/LandingPage";
 import LoginPage from "./pages/LoginPage";
-import RestaurantDashboard from "./pages/RestaurantDashboard";
+import SignupPage from "./pages/SignupPage";
+import SendOtpPage from "./pages/SendOtpPage";
+import VerifyOtpPage from "./pages/VerifyOtpPage";
+import ForgotPasswordPage from "./pages/ForgotPasswordPage";
+import ResetPasswordPage from "./pages/ResetPasswordPage";
+import CheckoutPage from "./pages/CheckoutPage";
+import RestaurantLayout from "./pages/RestaurantLayout";
+import Dashboard from "./pages/RestaurantDashboard";
+import MenuPage from "./pages/MenuPage";
+import TablesPage from "./pages/TablesPage";
+import OrdersPage from "./pages/OrdersPage";
+import KitchenPage from "./pages/KitchenPage";
+import StaffPage from "./pages/StaffPage";
+import ReportsPage from "./pages/ReportsPage";
+import BillingPage from "./pages/BillingPage";
+import SettingsPage from "./pages/SettingsPage";
 import CustomerMenu from "./pages/CustomerMenu";
 import AdminDashboard from "./pages/AdminDashboard";
+import ProtectedRoute from "./components/ProtectedRoute";
 
 const App = () => (
   <BrowserRouter>
     <Routes>
       <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<LoginPage />} />
-      <Route path="/restaurant/dashboard" element={<RestaurantDashboard />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/signup" element={<SignupPage />} />
+      <Route path="/signup/send-otp" element={<SendOtpPage />} />
+      <Route path="/signup/verify-otp" element={<VerifyOtpPage />} />
+      <Route
+        path="/checkout"
+        element={
+          <ProtectedRoute>
+            <CheckoutPage />
+          </ProtectedRoute>
+        }
+      />
+
+      {/* Restaurant panel — all routes share the RestaurantLayout */}
+      <Route
+        element={
+          <ProtectedRoute>
+            <RestaurantLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route path="/restaurant/dashboard" element={<Dashboard />} />
+        <Route path="/restaurant/menu" element={<MenuPage />} />
+        <Route path="/restaurant/tables" element={<TablesPage />} />
+        <Route path="/restaurant/orders" element={<OrdersPage />} />
+        <Route path="/restaurant/kitchen" element={<KitchenPage />} />
+        <Route path="/restaurant/staff" element={<StaffPage />} />
+        <Route path="/restaurant/reports" element={<ReportsPage />} />
+        <Route path="/restaurant/billing" element={<BillingPage />} />
+        <Route path="/restaurant/settings" element={<SettingsPage />} />
+      </Route>
+
       <Route path="/customer/menu" element={<CustomerMenu />} />
       <Route path="/admin/dashboard" element={<AdminDashboard />} />
       <Route path="*" element={<LandingPage />} />

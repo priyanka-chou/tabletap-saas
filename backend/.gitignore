@@ -4,3 +4,6 @@ generated/
 .env
 .env.local
 *.log
+
+backend.zip
+frontend.zip

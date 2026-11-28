@@ -1,4 +1,334 @@
-// Placeholder only. Customer panel implementation will be added later.
-export default function CustomerMenu() {
-  return null;
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import {
+  ArrowRight,
+  Loader2,
+  ShoppingBag,
+  Sparkles,
+  UtensilsCrossed,
+} from "lucide-react";
+import {
+  CartSummary,
+  MenuCategory,
+  MenuCategoryNav,
+  RestaurantHeader,
+} from "../components/Customer";
+import { formatPrice } from "../components/Customer/menuData";
+import type { Cart, CartItem, MenuItem, MenuCategory as MenuCategoryData } from "../components/Customer/types";
+import {
+  getPublicMenu,
+  createPublicOrder,
+  toPublicMenuApiError,
+  type PublicMenuItem,
+  type PublicRestaurantInfo,
+} from "../services/publicMenuApi";
+import { useSearchParams } from "react-router-dom";
+
+// ── Config ─────────────────────────────────────────────────────────────────
+
+/**
+ * Base origin for static uploads. Same logic as MenuPage: the backend serves
+ * /uploads via express.static at the server root (NOT under /api), so the
+ * uploads origin is VITE_API_URL with any trailing /api stripped.
+ */
+const UPLOADS_BASE = (import.meta.env.VITE_API_URL || "http://localhost:3001").replace(/\/api\/?$/, "");
+
+/**
+ * Resolve a backend image path to an absolute URL the browser can load.
+ * - blob: / http(s): pass through as-is.
+ * - /uploads/...: prefix with UPLOADS_BASE.
+ * - empty: return empty string.
+ */
+const resolveImageSrc = (url: string): string => {
+  if (!url) return "";
+  if (url.startsWith("blob:") || url.startsWith("http")) return url;
+  return `${UPLOADS_BASE}${url}`;
+};
+
+// ── Helpers ───────────────────────────────────────────────────────────────
+
+/** Group backend menu items (which carry a `category` string) into the
+ *  UI's category-section shape expected by MenuCategoryNav.
+ */
+function groupItemsByCategory(
+  items: PublicMenuItem[],
+): MenuCategoryData[] {
+  const map = new Map<string, PublicMenuItem[]>();
+  for (const item of items) {
+    const cat = item.category || "Other";
+    const list = map.get(cat) ?? [];
+    list.push(item);
+    map.set(cat, list);
+  }
+  return Array.from(map.entries()).map(([name, categoryItems]) => ({
+    id: name.toLowerCase().replace(/\s+/g, "-"),
+    name,
+    description: "",
+    icon: Sparkles,
+    items: categoryItems.map((i) => i as unknown as MenuItem),
+  }));
 }
+
+// ── Page ──────────────────────────────────────────────────────────────────
+
+const CustomerMenu = () => {
+  const [searchParams] = useSearchParams();
+  const slug = searchParams.get("slug") ?? "";
+  const tableNumber = Number(searchParams.get("table") ?? 0) || undefined;
+
+  const [restaurant, setRestaurant] = useState<PublicRestaurantInfo | null>(null);
+  const [items, setItems] = useState<PublicMenuItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState("");
+
+  const [cart, setCart] = useState<Cart>({});
+  const [placingOrder, setPlacingOrder] = useState(false);
+  const [orderPlaced, setOrderPlaced] = useState(false);
+  const [orderError, setOrderError] = useState("");
+
+  const fetchMenu = useCallback(() => {
+    if (!slug) return;
+    setLoading(true);
+    setPageError("");
+    getPublicMenu(slug)
+      .then((data) => {
+        setRestaurant(data.restaurant);
+        setItems(data.items);
+      })
+      .catch((err) => setPageError(toPublicMenuApiError(err).message))
+      .finally(() => setLoading(false));
+  }, [slug]);
+
+  useEffect(() => {
+    fetchMenu();
+  }, [fetchMenu]);
+
+  const increaseQuantity = (id: string) =>
+    setCart((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
+
+  const decreaseQuantity = (id: string) =>
+    setCart((current) => {
+      const next = { ...current };
+      const quantity = next[id] ?? 0;
+      if (quantity <= 1) {
+        delete next[id];
+      } else {
+        next[id] = quantity - 1;
+      }
+      return next;
+    });
+
+  const clearCart = () => setCart({});
+
+  const allItems = useMemo(
+    () =>
+      items.map((item) => ({
+        ...item,
+        image: resolveImageSrc(item.imageUrl),
+        prepTime: "",
+      })),
+    [items],
+  );
+
+  const cartItems = useMemo<CartItem[]>(
+    () =>
+      allItems
+        .filter((item) => (cart[item.id] ?? 0) > 0)
+        .map((item) => ({ ...item, quantity: cart[item.id] })),
+    [allItems, cart],
+  );
+
+  const itemCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const subtotal = cartItems.reduce(
+    (sum, item) => sum + item.price * item.quantity,
+    0,
+  );
+  // Use the restaurant's configured tax rate, default to 5%.
+  const taxRate =
+    restaurant?.settings &&
+    typeof restaurant.settings === "object" &&
+    "taxRate" in (restaurant.settings as Record<string, unknown>)
+      ? ((restaurant.settings as { taxRate?: number }).taxRate ?? 0.05)
+      : 0.05;
+  const tax = Math.round(subtotal * taxRate);
+  const total = subtotal + tax;
+
+  const handlePlaceOrder = async () => {
+    if (!slug || itemCount === 0) return;
+    setPlacingOrder(true);
+    setOrderError("");
+    try {
+      await createPublicOrder(slug, {
+        tableNumber: tableNumber ?? 1,
+        items: cartItems.map((item) => ({
+          menuItemId: item.id,
+          quantity: item.quantity,
+        })),
+        taxRate,
+      });
+      setOrderPlaced(true);
+      clearCart();
+    } catch (err) {
+      setOrderError(toPublicMenuApiError(err).message);
+    } finally {
+      setPlacingOrder(false);
+    }
+  };
+
+  const menuCategories = useMemo(
+    () => groupItemsByCategory(items),
+    [items],
+  );
+
+  return (
+    <div className="min-h-screen bg-[#fffaf5] text-slate-900">
+      <RestaurantHeader
+        restaurantName={restaurant?.name}
+        tableNumber={tableNumber !== undefined ? String(tableNumber) : undefined}
+        address={restaurant?.address ?? undefined}
+        logoUrl={restaurant?.logoUrl ?? undefined}
+      />
+
+      <main className="mx-auto max-w-7xl px-4 pb-32 pt-6 sm:px-6 sm:pt-8 lg:px-8 lg:pb-12">
+        {loading ? (
+          <div className="flex flex-col items-center justify-center py-20">
+            <Loader2 className="h-8 w-8 animate-spin text-orange-500" />
+            <p className="mt-3 text-sm font-semibold text-slate-500">
+              Loading menu...
+            </p>
+          </div>
+        ) : pageError ? (
+          <div className="rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
+            <p className="text-sm font-semibold text-red-700">{pageError}</p>
+            <button
+              type="button"
+              onClick={fetchMenu}
+              className="mt-4 rounded-xl bg-red-600 px-5 py-2 text-sm font-bold text-white hover:bg-red-700"
+            >
+              Retry
+            </button>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-20 text-center">
+            <UtensilsCrossed className="h-12 w-12 text-orange-200" />
+            <p className="mt-4 text-lg font-extrabold text-slate-900">
+              Menu is empty
+            </p>
+            <p className="mt-1 text-sm text-slate-500">
+              This restaurant hasn&apos;t added any dishes yet.
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-orange-500 text-white shadow-sm shadow-orange-200">
+                <Sparkles className="h-5 w-5" strokeWidth={1.8} />
+              </span>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-orange-500">
+                  Dine-in ordering
+                </p>
+                <h2 className="mt-1 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+                  Explore the menu
+                </h2>
+                <p className="mt-1.5 text-sm text-slate-500 sm:text-base">
+                  Scan, order and relax — we&apos;ll bring it right to your
+                  table.
+                </p>
+              </div>
+            </div>
+
+            {orderPlaced && (
+              <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center">
+                <p className="text-sm font-bold text-emerald-700">
+                  Order placed! We&apos;ll bring it to your table shortly.
+                </p>
+              </div>
+            )}
+
+            {orderError && (
+              <div className="mt-6 rounded-2xl border border-red-200 bg-red-50 p-4 text-center">
+                <p className="text-sm font-bold text-red-700">{orderError}</p>
+              </div>
+            )}
+
+            <MenuCategoryNav categories={menuCategories} />
+
+            <div className="mt-7 grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_22rem]">
+              <div className="space-y-10">
+                {menuCategories.map((category) => (
+                  <MenuCategory
+                    key={category.id}
+                    category={category}
+                    cart={cart}
+                    onIncrease={increaseQuantity}
+                    onDecrease={decreaseQuantity}
+                  />
+                ))}
+              </div>
+
+              <aside className="lg:sticky lg:top-6" aria-label="Order summary">
+                <CartSummary
+                  items={cartItems}
+                  subtotal={subtotal}
+                  tax={tax}
+                  total={total}
+                  onIncrease={increaseQuantity}
+                  onDecrease={decreaseQuantity}
+                  onClear={clearCart}
+                  onPlaceOrder={handlePlaceOrder}
+                  placingOrder={placingOrder}
+                  tableNumber={tableNumber !== undefined ? String(tableNumber) : undefined}
+                />
+              </aside>
+            </div>
+          </>
+        )}
+      </main>
+
+      {itemCount > 0 && !orderPlaced && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white/95 px-4 py-3 shadow-[0_-8px_24px_rgba(249,115,22,0.08)] backdrop-blur lg:hidden">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">
+            <div className="min-w-0 items-center justify-center gap-3 flex">
+              <span className="relative grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-orange-50 text-orange-600">
+                <ShoppingBag className="h-5 w-5" />
+                <span className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full bg-orange-500 text-[10px] font-extrabold text-white">
+                  {itemCount}
+                </span>
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-xs text-slate-500">
+                  {itemCount} item{itemCount === 1 ? "" : "s"} in your order
+                </p>
+                <p className="text-lg font-extrabold text-slate-900">
+                  {formatPrice(total)}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handlePlaceOrder}
+              disabled={placingOrder}
+              className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-orange-500 px-5 py-3 text-sm font-extrabold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600 disabled:opacity-50"
+            >
+              {placingOrder ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <>
+                  Place Order
+                  <ArrowRight className="h-4 w-4" />
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default CustomerMenu;

@@ -1,0 +1,206 @@
+import { ValidationError } from "../middlewares/error.middleware.js";
+
+/**
+ * Validation for the Orders module.
+ *
+ * The status workflow is:
+ *   New → Preparing → Ready → Served → Completed
+ * Any of New / Preparing / Ready / Served can also be cancelled.
+ * Completed and Cancelled are terminal.
+ */
+
+export const ORDER_STATUSES = [
+  "New",
+  "Preparing",
+  "Ready",
+  "Served",
+  "Completed",
+  "Cancelled",
+] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+/** The non-terminal statuses from which a forward transition is valid. */
+const FORWARD_CHAIN: OrderStatus[] = [
+  "New",
+  "Preparing",
+  "Ready",
+  "Served",
+  "Completed",
+];
+
+export interface OrderItemInput {
+  menuItemId?: string;
+  name: string;
+  quantity: number;
+  price: number;
+}
+
+export interface CreateOrderInput {
+  tableId?: string | null;
+  items: OrderItemInput[];
+  taxRate?: number; // 0..1, defaults to restaurant setting or 0
+  discount?: number; // absolute amount in rupees, defaults to 0
+  paymentMethod?: string;
+  notes?: string;
+}
+
+export interface UpdateOrderStatusInput {
+  status: OrderStatus;
+  paymentMethod?: string;
+  paymentStatus?: string;
+}
+
+function coerceNonNegativeInt(raw: unknown, field: string, required: boolean): number {
+  if (raw === undefined) {
+    if (required) {
+      throw new ValidationError(`${field} is required and must be a non-negative integer`);
+    }
+    throw new ValidationError(`${field} must be a number when provided`);
+  }
+  let value: number;
+  if (typeof raw === "number") {
+    value = raw;
+  } else if (typeof raw === "string") {
+    if (raw.trim() === "") {
+      throw new ValidationError(`${field} must be a non-negative integer`);
+    }
+    value = Number(raw);
+  } else {
+    throw new ValidationError(`${field} must be a number`);
+  }
+  if (!Number.isInteger(value) || value < 0) {
+    throw new ValidationError(`${field} must be a non-negative integer`);
+  }
+  return value;
+}
+
+function coerceNonNegativeNumber(raw: unknown, field: string, required: boolean): number {
+  if (raw === undefined) {
+    if (required) {
+      throw new ValidationError(`${field} is required and must be a non-negative number`);
+    }
+    throw new ValidationError(`${field} must be a number when provided`);
+  }
+  let value: number;
+  if (typeof raw === "number") {
+    value = raw;
+  } else if (typeof raw === "string") {
+    if (raw.trim() === "") {
+      throw new ValidationError(`${field} must be a non-negative number`);
+    }
+    value = Number(raw);
+  } else {
+    throw new ValidationError(`${field} must be a number`);
+  }
+  if (Number.isNaN(value) || value < 0) {
+    throw new ValidationError(`${field} must be a non-negative number`);
+  }
+  return value;
+}
+
+export function validateCreateOrder(body: unknown): CreateOrderInput {
+  if (body === null || typeof body !== "object") {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+  const raw = body as Record<string, unknown>;
+
+  // tableId is optional (takeaway / no-table orders).
+  let tableId: string | null | undefined;
+  if (raw.tableId !== undefined && raw.tableId !== null) {
+    if (typeof raw.tableId !== "string" || raw.tableId.trim() === "") {
+      throw new ValidationError("tableId must be a non-empty string when provided");
+    }
+    tableId = raw.tableId;
+  }
+
+  // items is required and must be a non-empty array.
+  if (!Array.isArray(raw.items) || raw.items.length === 0) {
+    throw new ValidationError("items is required and must be a non-empty array");
+  }
+
+  const items: OrderItemInput[] = raw.items.map((entry, index) => {
+    if (entry === null || typeof entry !== "object") {
+      throw new ValidationError(`items[${index}] must be an object`);
+    }
+    const item = entry as Record<string, unknown>;
+    const name = item.name;
+    if (typeof name !== "string" || name.trim() === "") {
+      throw new ValidationError(`items[${index}].name is required and must be a non-empty string`);
+    }
+    const quantity = coerceNonNegativeInt(item.quantity, `items[${index}].quantity`, true);
+    if (quantity === 0) {
+      throw new ValidationError(`items[${index}].quantity must be >= 1`);
+    }
+    const price = coerceNonNegativeInt(item.price, `items[${index}].price`, true);
+    const menuItemId =
+      typeof item.menuItemId === "string" && item.menuItemId.trim() !== ""
+        ? item.menuItemId
+        : undefined;
+    return { menuItemId, name: name.trim(), quantity, price };
+  });
+
+  const taxRate =
+    raw.taxRate !== undefined ? coerceNonNegativeNumber(raw.taxRate, "taxRate", false) : undefined;
+  if (taxRate !== undefined && taxRate > 1) {
+    throw new ValidationError("taxRate must be between 0 and 1 (e.g. 0.18 for 18%)");
+  }
+  const discount =
+    raw.discount !== undefined ? coerceNonNegativeInt(raw.discount, "discount", false) : 0;
+  const paymentMethod =
+    typeof raw.paymentMethod === "string" && raw.paymentMethod.trim() !== ""
+      ? raw.paymentMethod.trim()
+      : undefined;
+  const notes =
+    typeof raw.notes === "string" && raw.notes.trim() !== "" ? raw.notes.trim() : undefined;
+
+  return {
+    tableId,
+    items,
+    taxRate,
+    discount,
+    paymentMethod,
+    notes,
+  };
+}
+
+export function validateUpdateOrderStatus(body: unknown): UpdateOrderStatusInput {
+  if (body === null || typeof body !== "object") {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+  const raw = body as Record<string, unknown>;
+  if (typeof raw.status !== "string" || !(ORDER_STATUSES as readonly string[]).includes(raw.status)) {
+    throw new ValidationError("status is required and must be one of: " + ORDER_STATUSES.join(", "));
+  }
+  const paymentMethod =
+    typeof raw.paymentMethod === "string" && raw.paymentMethod.trim() !== ""
+      ? raw.paymentMethod.trim()
+      : undefined;
+  const paymentStatus =
+    typeof raw.paymentStatus === "string" && raw.paymentStatus.trim() !== ""
+      ? raw.paymentStatus.trim()
+      : undefined;
+  return { status: raw.status as OrderStatus, paymentMethod, paymentStatus };
+}
+
+/**
+ * Check that transitioning from `from` to `to` is legal in the workflow.
+ * Legal moves:
+ *   - any forward step in the New → Preparing → Ready → Served → Completed chain
+ *   - from any non-terminal state to Cancelled
+ *   - no transitions out of Completed or Cancelled (terminal).
+ */
+export function assertValidTransition(from: OrderStatus, to: OrderStatus): void {
+  if (from === to) return; // no-op is always fine
+  if (from === "Completed" || from === "Cancelled") {
+    throw new ValidationError(`Order is already ${from.toLowerCase()} and cannot be changed`);
+  }
+  if (to === "Cancelled") return; // cancellation is always allowed from any non-terminal
+  const fromIdx = FORWARD_CHAIN.indexOf(from);
+  const toIdx = FORWARD_CHAIN.indexOf(to);
+  if (fromIdx === -1 || toIdx === -1) {
+    throw new ValidationError("Invalid status transition");
+  }
+  if (toIdx < fromIdx) {
+    throw new ValidationError("Cannot move an order backwards through the workflow");
+  }
+}

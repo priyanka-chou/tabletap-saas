@@ -1,0 +1,588 @@
+import bcrypt from "bcrypt";
+import { createHash } from "node:crypto";
+import { OtpType as OtpTypeEnum } from "../generated/prisma/client.js";
+import type { OtpType, User } from "../generated/prisma/client.js";
+import { prisma } from "../config/prisma.js";
+import { authRepository } from "../repositories/auth.repository.js";
+import {
+  sendOtpEmail,
+  sendPasswordResetOtpEmail,
+} from "./email.service.js";
+import { generateOtp } from "../utils/generateOtp.js";
+import { generateToken, getAuthCookieOptions } from "../utils/generateToken.js";
+import { AppError } from "../error/AppError.js";
+
+/**
+ * Minimal structural type for the Prisma client passed to an interactive
+ * `$transaction` callback. The concrete client's model delegates carry the
+ * same generics, so the omitted connection-lifecycle methods are harmless
+ * here (a transaction handle simply doesn't expose them).
+ */
+type PrismaTransactionClient = Omit<
+  typeof prisma,
+  "$connect" | "$disconnect" | "$extends" | "$on" | "$use"
+>;
+
+// ─── Public types ──────────────────────────────────────────────────────────
+
+export interface RegisterUserInput {
+  name: string;
+  restaurantName: string;
+  email: string;
+  password: string;
+}
+
+export interface LoginPayload {
+  email: string;
+  password: string;
+}
+
+/**
+ * Public user shape returned to callers.
+ * Excludes `password` so the secret never leaves the service.
+ */
+export type PublicUser = Omit<User, "password">;
+
+export interface LoginResult {
+  token: string;
+  user: PublicUser;
+}
+
+export interface ForgotPasswordPayload {
+  email: string;
+}
+
+export interface VerifyResetOtpPayload {
+  email: string;
+  otp: string;
+}
+
+export interface VerifyResetOtpResult {
+  resetToken: string;
+}
+
+export interface ResetPasswordPayload {
+  resetToken: string;
+  password: string;
+}
+
+// ─── Constants ─────────────────────────────────────────────────────────────
+
+/** How long an OTP code stays valid before it expires. */
+const OTP_EXPIRY_MINUTES = 5;
+/** Minimum seconds between two OTP sends for the same email + type. */
+const OTP_RESEND_COOLDOWN_SECONDS = 30;
+/** How many consecutive failed verifications are allowed before the code is discarded. */
+const OTP_MAX_ATTEMPTS = 5;
+
+/**
+ * Hash an OTP code before persisting it.
+ *
+ * The raw 6-digit code is never stored in the database — only a SHA-256
+ * hex digest (64 chars). On verification the incoming code is hashed the
+ * same way and compared against the stored digest.
+ */
+function hashOtp(code: string): string {
+  return createHash("sha256").update(code).digest("hex");
+}
+
+// ─── Registration ──────────────────────────────────────────────────────────
+
+/**
+ * Sign up a new user.
+ *
+ * 1. Look up the email in the verified User table. If it exists → 409
+ *    ("Email already registered").
+ * 2. Hash the password with bcrypt (cost 10).
+ * 3. Upsert a PendingUser row keyed on email: create if new, otherwise
+ *    refresh name/password/restaurantName. This means "signed up before,
+ *    never verified, signing up again" is handled for free — the staging
+ *    row is simply updated with the latest credentials.
+ *
+ * The email is trimmed + lower-cased before any DB work. The OTP is not
+ * sent here; that is a separate /auth/send-otp concern. The service
+ * returns null per the API contract (signup emits no OTP payload).
+ *
+ * @throws AppError (409) if the email is already a verified user.
+ */
+export async function registerUser(input: RegisterUserInput): Promise<null> {
+  // 1. Normalise the email: trim + lowercase so "User@X.com" and
+  //    "user@x.com " map to the same row.
+  const email = input.email.trim().toLowerCase();
+
+  // 2. Conflict check — a verified account already exists for this email.
+  const existing = await authRepository.findUserByEmail(email);
+  if (existing) {
+    throw new AppError("Email already registered", 409);
+  }
+
+  // 3. Hash the plain password so it is never stored in cleartext.
+  const passwordHash = await bcrypt.hash(input.password, 10);
+
+  // 4. Upsert the pending staging row (refreshes credentials on re-signup).
+  await authRepository.upsertPendingUser(email, {
+    name: input.name,
+    password: passwordHash,
+    restaurantName: input.restaurantName,
+  });
+
+  return null;
+}
+
+/**
+ * Throw 429 if the most recent OTP for this email + type was issued less
+ * than OTP_RESEND_COOLDOWN_SECONDS ago.
+ */
+async function assertOtpCooldown(email: string, type: OtpType): Promise<void> {
+  const latest = await authRepository.findOtpByEmailAndType(email, type);
+  if (!latest) return;
+  const secondsAgo = (Date.now() - latest.createdAt.getTime()) / 1000;
+  if (secondsAgo < OTP_RESEND_COOLDOWN_SECONDS) {
+    const wait = Math.ceil(OTP_RESEND_COOLDOWN_SECONDS - secondsAgo);
+    throw new AppError(
+      `Please wait ${wait}s before requesting a new OTP.`,
+      429,
+    );
+  }
+}
+
+// ─── OTP — create (registration resend) ───────────────────────────────────
+
+/**
+ * Create a REGISTRATION OTP for the given email.
+ *
+ * Steps:
+ * 1. Cooldown check — refuse if the latest code is younger than 30 s.
+ * 2. Purge the previous REGISTRATION OTPs for this email so only the latest is valid.
+ * 3. Generate a fresh secure 6-digit code and store its SHA-256 hash.
+ * 4. Persist it with a 5-minute expiry.
+ * 5. Send the plain code to the recipient via the email service.
+ *
+ * The generated code is never returned to the caller — it is only ever
+ * delivered by the email service.
+ *
+ * @throws AppError (429) if the cooldown has not elapsed.
+ */
+export async function createSignupOtp(email: string): Promise<void> {
+  const normalised = email.trim().toLowerCase();
+
+  // 1. Cooldown gate first — cheap, and tells the caller to back off.
+  await assertOtpCooldown(normalised, OtpTypeEnum.REGISTRATION);
+
+  // 2. Purge previous REGISTRATION OTPs for this email so only the latest is valid.
+  await authRepository.deleteOtpsByEmailAndType(normalised, OtpTypeEnum.REGISTRATION);
+
+  // 3. Generate the code + hash it for storage.
+  const code = generateOtp();
+
+  // 4. Persist with a 5-minute expiry.
+  await authRepository.createOtp({
+    email: normalised,
+    otpHash: hashOtp(code),
+    type: OtpTypeEnum.REGISTRATION,
+    expiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60_000),
+  });
+
+  // 5. Notify the recipient. Errors propagate to the caller.
+  await sendOtpEmail(normalised, code);
+}
+
+// ─── OTP — verify (registration) ──────────────────────────────────────────
+
+/**
+ * Verify a REGISTRATION OTP code and promote the pending user into a real
+ * account on success.
+ *
+ * Steps:
+ * 1. Look up the most recent REGISTRATION OTP for this email + type.
+ * 2. If not found → "Invalid OTP" (400).
+ * 3. If expired (older than 5 minutes) → "OTP Expired" (400).
+ * 4. Hash the incoming code and compare against the stored digest.
+ *    - On mismatch: increment the row's attempts counter; once the counter
+ *      reaches OTP_MAX_ATTEMPTS, delete the row and throw 429
+ *      ("Too many attempts, request a new OTP").
+ * 5. On match: load the PendingUser (404 if absent), then atomically
+ *    create the User, its Restaurant (with a unique slug), and a Free
+ *    Trial Subscription, and delete the PendingUser + OTP.
+ *
+ * @throws AppError (400) if the OTP is not found, expired, or does not match.
+ * @throws AppError (429) after OTP_MAX_ATTEMPTS failed attempts.
+ * @throws AppError (404) if no pending row exists for the email.
+ */
+export async function verifyOtp(email: string, otp: string): Promise<void> {
+  const normalised = email.trim().toLowerCase();
+
+  // 1. Look up the most recent REGISTRATION OTP for this email + type.
+  const stored = await authRepository.findOtpByEmailAndType(
+    normalised,
+    OtpTypeEnum.REGISTRATION,
+  );
+
+  if (!stored) {
+    throw new AppError("Invalid OTP", 400);
+  }
+
+  // 2. Check expiry.
+  if (stored.expiresAt.getTime() < Date.now()) {
+    throw new AppError("OTP Expired", 400);
+  }
+
+  // 3. Hash the incoming code and compare against the stored digest.
+  if (stored.otpHash !== hashOtp(otp)) {
+    // 4. Record the failed attempt; discard the code after the 5th failure.
+    await authRepository.incrementOtpAttempts(stored.id);
+    const attempts = stored.attempts + 1;
+    if (attempts >= OTP_MAX_ATTEMPTS) {
+      await authRepository.deleteOtp(stored.id);
+      throw new AppError("Too many attempts, request a new OTP", 429);
+    }
+    throw new AppError("Invalid OTP", 400);
+  }
+
+  // 5. Match found — load the pending row (404 if it no longer exists).
+  const pending = await authRepository.findPendingUserByEmail(normalised);
+  if (!pending) {
+    throw new AppError("Pending user not found", 404);
+  }
+
+  // 6. Promote inside a transaction: create user + restaurant + free-trial
+  //    subscription, then delete the pending + otp rows.
+  const trialDays = parseTrialDays();
+  const now = new Date();
+  const endsAt = new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000);
+
+  await prisma.$transaction(async (tx) => {
+    // 6a. Create the real user.
+    const user = await tx.user.create({
+      data: {
+        name: pending.name,
+        email: pending.email,
+        password: pending.password,
+        role: "OWNER",
+      },
+    });
+
+    // 6b. Create the user's restaurant with a unique slug.
+    const slug = await buildUniqueSlug(pending.restaurantName, tx);
+    const restaurant = await tx.restaurant.create({
+      data: {
+        ownerId: user.id,
+        name: pending.restaurantName,
+        slug,
+      },
+    });
+
+    // 6c. Create the free-trial subscription.
+    const plan = await tx.plan.findFirst({
+      where: { key: "FREE_TRIAL" },
+    });
+    if (plan) {
+      await tx.subscription.create({
+        data: {
+          restaurantId: restaurant.id,
+          planId: plan.id,
+          status: "TRIALING",
+          startsAt: now,
+          endsAt,
+        },
+      });
+    }
+
+    // 6d. Clean up the staging + otp rows.
+    await tx.pendingUser.delete({ where: { id: pending.id } });
+    await tx.otpVerification.delete({ where: { id: stored.id } });
+  });
+}
+
+/**
+ * Build a slug from a restaurant name, ensuring uniqueness by appending
+ * a numeric suffix on collision.
+ */
+async function buildUniqueSlug(
+  name: string,
+  tx: PrismaTransactionClient,
+): Promise<string> {
+  const base = slugify(name);
+  const slug = base || "restaurant";
+
+  const clash = await tx.restaurant.findFirst({ where: { slug } });
+  if (!clash) return slug;
+
+  // Collision: append -2, -3, ... until a free slug is found.
+  let i = 2;
+  for (;;) {
+    const candidate = `${slug}-${i}`;
+    const stillTaken = await tx.restaurant.findFirst({
+      where: { slug: candidate },
+    });
+    if (!stillTaken) return candidate;
+    i += 1;
+  }
+}
+
+function slugify(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Parse the trial length in days. Defaults to 14 when TRIAL_DAYS is unset
+ * or not a positive integer.
+ */
+function parseTrialDays(): number {
+  const raw = process.env.TRIAL_DAYS;
+  if (!raw) return 14;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 14;
+}
+
+// ─── Login ─────────────────────────────────────────────────────────────────
+
+/**
+ * Authenticates a user by email + password.
+ *
+ * 1. Looks up the user by email.
+ * 2. Compares the plain password against the stored bcrypt hash.
+ * 3. Throws a single generic 401 AppError if either the user does not
+ *    exist or the password does not match, so the API never reveals
+ *    whether the email is registered.
+ * 4. Signs a JWT containing { id, name, email, role } with a 1-day expiry.
+ * 5. Returns the token and the user record with `password` stripped.
+ */
+export async function loginUser(input: LoginPayload): Promise<LoginResult> {
+  const { password } = input;
+  const email = input.email.trim().toLowerCase();
+
+  // 1. Find the user. If the email is unknown, fail with the same
+  //    generic message as a wrong password to avoid user enumeration.
+  const user = await authRepository.findUserByEmail(email);
+  if (!user) {
+    throw new AppError("Invalid email or password", 401);
+  }
+
+  // 2. Compare the plain password with the stored bcrypt hash.
+  const passwordMatches = await bcrypt.compare(password, user.password);
+  if (!passwordMatches) {
+    throw new AppError("Invalid email or password", 401);
+  }
+
+  // 3. Sign the JWT — payload carries the claims needed downstream.
+  const token = generateToken(
+    {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    },
+    "1d",
+  );
+
+  // 4. Strip the hash before returning.
+  const { password: _omit, ...publicUser } = user;
+
+  return { token, user: publicUser };
+}
+
+/**
+ * The cookie options for the login token. Exported so the controller can
+ * set / clear the cookie with identical parameters.
+ */
+export function loginCookieOptions() {
+  return getAuthCookieOptions();
+}
+
+// ─── Get current user ──────────────────────────────────────────────────────
+
+/**
+ * Returns the authenticated user's record by id, excluding the password
+ * hash.
+ *
+ * @param userId  the id embedded in the verified JWT (req.user.id)
+ * @throws AppError (401) if no user row exists for the given id.
+ */
+export async function getCurrentUser(userId: string): Promise<PublicUser> {
+  const user = await authRepository.findUserById(userId);
+
+  if (!user) {
+    throw new AppError("User not found", 401);
+  }
+
+  const { password: _omit, ...publicUser } = user;
+  return publicUser;
+}
+
+// ─── Forgot password ───────────────────────────────────────────────────────
+
+/**
+ * Initiate a password-reset flow for the given email.
+ *
+ * Steps:
+ * 1. Look up the user. If the email is unknown, return silently so the
+ *    API never reveals whether the address is registered (the controller
+ *    always sends the same generic success envelope).
+ * 2. Cooldown check — refuse if the latest RESET_PASSWORD code is younger
+ *    than 30 s.
+ * 3. Delete any existing RESET_PASSWORD OTPs for this email.
+ * 4. Generate a fresh secure 6-digit code and persist its hash with a
+ *    5-minute expiry.
+ * 5. Send the code to the recipient via the email service.
+ *
+ * The OTP is never returned in the API response.
+ */
+export async function forgotPassword(input: ForgotPasswordPayload): Promise<void> {
+  const email = input.email.trim().toLowerCase();
+
+  // 1. If the email does not exist, exit early — no error is thrown so
+  //    the client cannot enumerate registered addresses.
+  const user = await authRepository.findUserByEmail(email);
+  if (!user) {
+    return;
+  }
+
+  // 2. Cooldown gate.
+  await assertOtpCooldown(email, OtpTypeEnum.RESET_PASSWORD);
+
+  // 3. Purge any previous RESET_PASSWORD OTPs for this email.
+  await authRepository.deleteOtpsByEmailAndType(email, OtpTypeEnum.RESET_PASSWORD);
+
+  // 4. Generate the code + persist its hash with a 5-minute expiry.
+  const code = generateOtp();
+  await authRepository.createOtp({
+    email,
+    otpHash: hashOtp(code),
+    type: OtpTypeEnum.RESET_PASSWORD,
+    expiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60_000),
+  });
+
+  // 5. Notify the recipient. Errors propagate to the caller.
+  await sendPasswordResetOtpEmail(email, code);
+}
+
+// ─── Verify reset OTP ──────────────────────────────────────────────────────
+
+/**
+ * Verify a RESET_PASSWORD OTP code and, on success, mint a short-lived
+ * reset token that the client uses to actually change the password.
+ *
+ * The reset token is a JWT with `purpose: "password-reset"` and a 10-minute
+ * expiry. It is distinguished from a normal login token by the `purpose`
+ * claim; resetPassword enforces this check before accepting it.
+ *
+ * @throws AppError (400) if the OTP is not found, expired, or does not match.
+ * @throws AppError (429) after OTP_MAX_ATTEMPTS failed attempts.
+ */
+export async function verifyResetOtp(
+  input: VerifyResetOtpPayload,
+): Promise<VerifyResetOtpResult> {
+  const { otp } = input;
+  const email = input.email.trim().toLowerCase();
+
+  // 1. Look up the most recent RESET_PASSWORD OTP for this email.
+  const stored = await authRepository.findOtpByEmailAndType(
+    email,
+    OtpTypeEnum.RESET_PASSWORD,
+  );
+
+  if (!stored) {
+    throw new AppError("Invalid OTP", 400);
+  }
+
+  // 2. Check expiry.
+  if (stored.expiresAt.getTime() < Date.now()) {
+    throw new AppError("OTP Expired", 400);
+  }
+
+  // 3. Hash the incoming code and compare against the stored digest.
+  if (stored.otpHash !== hashOtp(otp)) {
+    await authRepository.incrementOtpAttempts(stored.id);
+    const attempts = stored.attempts + 1;
+    if (attempts >= OTP_MAX_ATTEMPTS) {
+      await authRepository.deleteOtp(stored.id);
+      throw new AppError("Too many attempts, request a new OTP", 429);
+    }
+    throw new AppError("Invalid OTP", 400);
+  }
+
+  // 4. Confirm the user still exists (the OTP can outlive a deleted account).
+  const user = await authRepository.findUserByEmail(email);
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+
+  // 5. Invalidate the used OTP.
+  await authRepository.deleteOtp(stored.id);
+
+  // 6. Mint a short-lived reset JWT. The `purpose` claim prevents a
+  //    normal login token from being used as a reset token.
+  const resetToken = generateToken(
+    {
+      id: user.id,
+      email: user.email,
+      purpose: "password-reset",
+    },
+    "10m",
+  );
+
+  return { resetToken };
+}
+
+// ─── Reset password ────────────────────────────────────────────────────────
+
+/**
+ * Complete the password-reset flow by storing the new hash.
+ *
+ * The reset token's signature, expiry, and `purpose` claim are verified by
+ * the resetTokenMiddleware before this runs; this function is responsible
+ * for hashing + persisting the new password for the token's user.
+ *
+ * @throws AppError (401) if no user row exists for the token's id.
+ */
+export async function resetPassword(userId: string, password: string): Promise<void> {
+  // 1. Confirm the user still exists.
+  const user = await authRepository.findUserById(userId);
+  if (!user) {
+    throw new AppError("Invalid reset token", 401);
+  }
+
+  // 2. Hash the new password and persist it.
+  const passwordHash = await bcrypt.hash(password, 10);
+  await authRepository.updateUserPassword(user.id, passwordHash);
+}
+
+/**
+ * Returns the authenticated user together with their restaurant and current
+ * subscription/plan (password excluded). Used by GET /auth/me.
+ *
+ * `restaurantName` and `isVerified` are added so the shape matches the
+ * frontend's AuthUser type (a User row only exists after OTP verification,
+ * so isVerified is always true).
+ *
+ * @throws AppError (401) if no user row exists for the given id.
+ */
+/**
+ * GET /auth/me payload: the safe user record (spread so the frontend's
+ * AuthUser fields — id, name, email, role, createdAt — are all present),
+ * plus the restaurantName/isVerified the frontend expects, and the
+ * restaurant + current subscription/plan so the UI can hydrate in one call.
+ */
+export async function getCurrentUserFull(userId: string) {
+  const user = await authRepository.findUserWithRestaurant(userId);
+
+  if (!user) {
+    throw new AppError("User not found", 401);
+  }
+
+  const { password: _omit, restaurant, ...userWithoutSecrets } = user;
+  const subscription = restaurant?.subscription ?? null;
+
+  return {
+    ...userWithoutSecrets,
+    restaurantName: restaurant?.name ?? "",
+    isVerified: true,
+    restaurant,
+    subscription,
+  };
+}

@@ -1,0 +1,483 @@
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type FormEvent,
+} from "react";
+import {
+  ChevronDown,
+  ChevronUp,
+  Clock3,
+  Loader2,
+  Package,
+  Plus,
+  X,
+} from "lucide-react";
+import {
+  getOrders,
+  createOrder,
+  toOrdersApiError,
+  type Order,
+  type OrderStatus,
+  type CreateOrderInput,
+} from "../services/ordersApi";
+import { getTables, type Table } from "../services/tablesApi";
+import { getMenuItems, type MenuItem } from "../services/menuApi";
+
+// ── Constants ─────────────────────────────────────────────────────────────
+
+const STATUS_ORDER: OrderStatus[] = [
+  "New",
+  "Preparing",
+  "Ready",
+  "Served",
+  "Completed",
+  "Cancelled",
+];
+
+const STATUS_STYLES: Record<OrderStatus, string> = {
+  New: "bg-sky-50 text-sky-700",
+  Preparing: "bg-amber-50 text-amber-700",
+  Ready: "bg-orange-50 text-orange-700",
+  Served: "bg-emerald-50 text-emerald-700",
+  Completed: "bg-slate-100 text-slate-600",
+  Cancelled: "bg-red-50 text-red-700",
+};
+
+const formatInr = (n: number) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(n);
+
+const formatTime = (iso: string): string => {
+  try {
+    return new Date(iso).toLocaleTimeString("en-IN", {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+};
+
+// ── New Order modal state ─────────────────────────────────────────────────
+
+type NewOrderItem = {
+  menuItemId: string;
+  name: string;
+  quantity: number;
+  price: number;
+};
+
+// ── Page ──────────────────────────────────────────────────────────────────
+
+const OrdersPage = () => {
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState("");
+  const [statusFilter, setStatusFilter] = useState<OrderStatus | "All">("All");
+  const [expandedOrder, setExpandedOrder] = useState<string | null>(null);
+
+  // New order modal
+  const [showNewOrder, setShowNewOrder] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [orderError, setOrderError] = useState("");
+  const [newItems, setNewItems] = useState<NewOrderItem[]>([]);
+  const [selectedTable, setSelectedTable] = useState("");
+  const [tables, setTables] = useState<Table[]>([]);
+  const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
+  const [selectedMenuItem, setSelectedMenuItem] = useState("");
+
+  const fetchOrders = useCallback(() => {
+    setLoading(true);
+    setPageError("");
+    getOrders({
+      status: statusFilter === "All" ? undefined : statusFilter,
+    })
+      .then(setOrders)
+      .catch((err) => setPageError(toOrdersApiError(err).message))
+      .finally(() => setLoading(false));
+  }, [statusFilter]);
+
+  useEffect(() => {
+    fetchOrders();
+  }, [fetchOrders]);
+
+  // Load tables + menu items for the new order modal.
+  useEffect(() => {
+    if (!showNewOrder) return;
+    getTables().then(setTables).catch(() => {});
+    getMenuItems().then(setMenuItems).catch(() => {});
+  }, [showNewOrder]);
+
+  const toggleDetail = (id: string) => {
+    setExpandedOrder((prev) => (prev === id ? null : id));
+  };
+
+  const addNewItem = () => {
+    if (!selectedMenuItem) return;
+    const menu = menuItems.find((item) => item.id === selectedMenuItem);
+    if (!menu) return;
+    setNewItems((prev) => {
+      const existing = prev.find((i) => i.menuItemId === menu.id);
+      if (existing) {
+        return prev.map((i) =>
+          i.menuItemId === menu.id
+            ? { ...i, quantity: i.quantity + 1 }
+            : i,
+        );
+      }
+      return [
+        ...prev,
+        {
+          menuItemId: menu.id,
+          name: menu.name,
+          quantity: 1,
+          price: menu.price,
+        },
+      ];
+    });
+    setSelectedMenuItem("");
+  };
+
+  const removeItem = (menuItemId: string) => {
+    setNewItems((prev) => prev.filter((i) => i.menuItemId !== menuItemId));
+  };
+
+  const handleCreateOrder = async (event: FormEvent) => {
+    event.preventDefault();
+    if (newItems.length === 0) {
+      setOrderError("Add at least one item to the order.");
+      return;
+    }
+    setSavingOrder(true);
+    setOrderError("");
+    try {
+      const payload: CreateOrderInput = {
+        tableId: selectedTable || null,
+        items: newItems,
+      };
+      const created = await createOrder(payload);
+      setOrders((prev) => [created, ...prev]);
+      setShowNewOrder(false);
+      setNewItems([]);
+      setSelectedTable("");
+      // Refresh in case the filter is active and the new order doesn't match.
+      fetchOrders();
+    } catch (err) {
+      setOrderError(toOrdersApiError(err).message);
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900">
+            Orders
+          </h1>
+          <p className="mt-1 text-base text-slate-600">
+            Track and manage all restaurant orders
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setShowNewOrder(true);
+            setNewItems([]);
+            setSelectedTable("");
+            setOrderError("");
+          }}
+          className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600"
+        >
+          <Plus className="h-4 w-4" />
+          New Order
+        </button>
+      </div>
+
+      {pageError && (
+        <div
+          role="alert"
+          className="mt-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+        >
+          <span>{pageError}</span>
+          <button
+            type="button"
+            onClick={fetchOrders}
+            className="rounded-lg bg-red-600 px-3 py-1 text-xs font-bold text-white hover:bg-red-700"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* Status filter */}
+      <div className="mt-6 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setStatusFilter("All")}
+          className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
+            statusFilter === "All"
+              ? "bg-orange-500 text-white shadow-sm"
+              : "border border-orange-100 bg-white text-slate-600 hover:bg-orange-50"
+          }`}
+        >
+          All
+        </button>
+        {STATUS_ORDER.map((status) => (
+          <button
+            key={status}
+            type="button"
+            onClick={() => setStatusFilter(status)}
+            className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
+              statusFilter === status
+                ? "bg-orange-500 text-white shadow-sm"
+                : "border border-orange-100 bg-white text-slate-600 hover:bg-orange-50"
+            }`}
+          >
+            {status}
+          </button>
+        ))}
+      </div>
+
+      {/* Orders list */}
+      <div className="mt-6 space-y-3">
+        {loading ? (
+          <div className="flex items-center justify-center rounded-2xl border border-orange-100 bg-white p-10 shadow-sm">
+            <Loader2 className="h-6 w-6 animate-spin text-orange-500" />
+            <span className="ml-2.5 text-sm font-semibold text-slate-500">
+              Loading orders...
+            </span>
+          </div>
+        ) : orders.length === 0 ? (
+          <div className="rounded-2xl border border-orange-100 bg-white p-10 text-center shadow-sm">
+            <Package className="mx-auto h-10 w-10 text-orange-200" />
+            <p className="mt-3 text-sm font-semibold text-slate-500">
+              No orders found.
+            </p>
+          </div>
+        ) : (
+          orders.map((order) => {
+            const isExpanded = expandedOrder === order.id;
+            return (
+              <article
+                key={order.id}
+                className="rounded-2xl border border-orange-100 bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5"
+              >
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <span className="text-sm font-extrabold text-slate-900">
+                    #{order.number}
+                  </span>
+
+                  <span className="inline-flex items-center gap-1.5 text-sm text-slate-500">
+                    Table {order.table?.number ?? "—"}
+                  </span>
+
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-bold ${STATUS_STYLES[order.status]}`}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                    {order.status}
+                  </span>
+
+                  <span className="inline-flex items-center gap-1.5 text-xs text-slate-400">
+                    <Clock3 className="h-3.5 w-3.5" />
+                    {formatTime(order.placedAt)}
+                  </span>
+
+                  <span className="ml-auto text-base font-extrabold text-slate-900">
+                    {formatInr(order.total)}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleDetail(order.id)}
+                    aria-label={
+                      isExpanded ? "Hide order details" : "Show order details"
+                    }
+                    aria-expanded={isExpanded}
+                    className="grid h-8 w-8 place-items-center rounded-lg text-slate-400 transition hover:bg-orange-50 hover:text-orange-600"
+                  >
+                    {isExpanded ? (
+                      <ChevronUp className="h-4 w-4" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+
+                {isExpanded && (
+                  <div className="mt-3 border-t border-orange-50 pt-3">
+                    <p className="text-xs font-semibold uppercase tracking-widest text-slate-400">
+                      Items
+                    </p>
+                    <ul className="mt-2 space-y-1.5">
+                      {order.items.map((item) => (
+                        <li
+                          key={item.id}
+                          className="flex items-center justify-between text-sm"
+                        >
+                          <span className="text-slate-700">
+                            {item.quantity}x {item.name}
+                          </span>
+                          <span className="font-semibold text-slate-900">
+                            {formatInr(item.price * item.quantity)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </article>
+            );
+          })
+        )}
+      </div>
+
+      {/* New Order modal */}
+      {showNewOrder && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create new order"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            onClick={() => !savingOrder && setShowNewOrder(false)}
+            aria-hidden="true"
+          />
+
+          <div className="relative z-10 max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-extrabold text-slate-900">
+                New Order
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowNewOrder(false)}
+                aria-label="Close"
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-orange-50 hover:text-orange-600"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateOrder} className="mt-5 space-y-4">
+              <div>
+                <label htmlFor="order-table" className="mb-1.5 block text-sm font-semibold text-slate-700">
+                  Table (optional)
+                </label>
+                <select
+                  id="order-table"
+                  value={selectedTable}
+                  onChange={(event) => setSelectedTable(event.target.value)}
+                  className="w-full rounded-xl border border-orange-100 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
+                >
+                  <option value="">No table</option>
+                  {tables.map((table) => (
+                    <option key={table.id} value={table.id}>
+                      Table {table.number} ({table.capacity} seats)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-sm font-semibold text-slate-700">
+                  Add items
+                </label>
+                <div className="flex gap-2">
+                  <select
+                    value={selectedMenuItem}
+                    onChange={(event) =>
+                      setSelectedMenuItem(event.target.value)
+                    }
+                    className="flex-1 rounded-xl border border-orange-100 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
+                  >
+                    <option value="">Select an item...</option>
+                    {menuItems
+                      .filter((item) => item.available)
+                      .map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name} — {formatInr(item.price)}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={addNewItem}
+                    disabled={!selectedMenuItem}
+                    className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-orange-500 text-white transition hover:bg-orange-600 disabled:opacity-40"
+                    aria-label="Add item"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {newItems.length > 0 && (
+                  <ul className="mt-3 space-y-2">
+                    {newItems.map((item) => (
+                      <li
+                        key={item.menuItemId}
+                        className="flex items-center justify-between rounded-lg bg-orange-50/50 px-3 py-2 text-sm"
+                      >
+                        <span className="font-semibold text-slate-900">
+                          {item.quantity}x {item.name}
+                        </span>
+                        <span className="flex items-center gap-2">
+                          <span className="font-bold text-slate-900">
+                            {formatInr(item.price * item.quantity)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeItem(item.menuItemId)}
+                            className="text-slate-400 hover:text-red-500"
+                            aria-label={`Remove ${item.name}`}
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {orderError && (
+                <p role="alert" className="text-sm font-medium text-red-600">
+                  {orderError}
+                </p>
+              )}
+
+              <div className="flex gap-3 border-t border-orange-50 pt-4">
+                <button
+                  type="button"
+                  disabled={savingOrder}
+                  onClick={() => setShowNewOrder(false)}
+                  className="flex-1 rounded-xl border border-orange-200 bg-white py-2.5 text-sm font-bold text-slate-700 transition hover:bg-orange-50 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingOrder}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-orange-500 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600 disabled:opacity-50"
+                >
+                  {savingOrder && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {savingOrder ? "Creating..." : "Create Order"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+export default OrdersPage;

@@ -1,4 +1,5 @@
 export { default as CTABanner } from './CTABanner'
+export { default as DemoModal } from './DemoModal'
 export { default as FeatureStrip } from './FeatureStrip'
 export { default as Footer } from './Footer'
 export { default as Hero } from './Hero'

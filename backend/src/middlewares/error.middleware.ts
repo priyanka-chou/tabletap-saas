@@ -1,0 +1,80 @@
+import type { NextFunction, Request, Response } from "express";
+
+import { AppError } from "../error/AppError.js";
+
+/**
+ * A validation error carrying an HTTP status. Thrown by the validation
+ * layer so the Express error middleware can respond with the right code
+ * without extra plumbing.
+ */
+export class ValidationError extends Error {
+  readonly status = 400 as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ValidationError";
+  }
+}
+
+/**
+ * Global Express error-handling middleware.
+ *
+ * - Known AppError instances: respond with their pre-defined HTTP status.
+ * - Known ValidationError instances: respond 400.
+ * - Prisma unique-constraint errors (P2002): map to a 409 response.
+ * - Anything else: log it and respond with a generic 500. In production
+ *   the message is masked so internal details never leak.
+ *
+ * Express invokes this only when a handler calls `next(error)` or when
+ * an async handler rejects; it is registered last in the middleware chain.
+ */
+export function errorHandler(
+  err: unknown,
+  _req: Request,
+  res: Response,
+  _next: NextFunction,
+): void {
+  // Known application errors with a pre-defined status.
+  if (err instanceof AppError) {
+    res.status(err.status).json({
+      success: false,
+      message: err.message,
+    });
+    return;
+  }
+
+  // Validation errors thrown by the validation layer.
+  if (err instanceof ValidationError) {
+    res.status(400).json({
+      success: false,
+      message: err.message,
+    });
+    return;
+  }
+
+  // Prisma unique-constraint violation (P2002) — duplicate email, etc.
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { code?: string }).code === "P2002"
+  ) {
+    const details = (err as { meta?: { target?: string[] | string } }).meta;
+    res.status(409).json({
+      success: false,
+      message: "A record with this value already exists",
+      ...(details?.target ? { field: details.target } : {}),
+    });
+    return;
+  }
+
+  // Unexpected errors — log them and return a generic 500. The message is
+  // masked in production so internal details never leak to the client.
+  console.error("Unhandled error:", err);
+  const isProduction = process.env.NODE_ENV === "production";
+  res.status(500).json({
+    success: false,
+    message: isProduction
+      ? "Internal Server Error"
+      : "An internal server error occurred",
+  });
+}

@@ -1,12 +1,19 @@
+import { useState } from "react";
 import { ArrowRight, CheckCircle2, Play, Sparkles } from "lucide-react";
+import { Link } from "react-router-dom";
+import DemoModal from "./DemoModal";
 import heroImage from "../../assets/qr.webp";
 
 const perks = ["No app required", "Table-specific QR codes", "Live kitchen orders"];
 
 const fadeLeft = "linear-gradient(to right, transparent 0%, #000 38%)";
 
-const Hero = () => (
-  <section className="relative overflow-hidden bg-linear-to-br from-white via-orange-50/70 to-orange-100/80">
+const Hero = () => {
+  const [showDemo, setShowDemo] = useState(false);
+
+  return (
+    <>
+      <section className="relative overflow-hidden bg-linear-to-br from-white via-orange-50/70 to-orange-100/80">
     {/* Photo: right half on desktop, blended into the background */}
     <div
       className="pointer-events-none absolute inset-y-0 right-0 hidden w-[58%] lg:block"
@@ -35,21 +42,22 @@ const Hero = () => (
         </p>
 
         <div className="mt-8 flex flex-wrap gap-4">
-          <a
-            href="#"
+          <Link
+            to="/signup"
             className="inline-flex items-center gap-2 rounded-full bg-orange-500 px-7 py-3.5 font-semibold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600"
           >
             Get Started <ArrowRight className="h-4 w-4" />
-          </a>
-          <a
-            href="#"
+          </Link>
+          <button
+            type="button"
+            onClick={() => setShowDemo(true)}
             className="inline-flex items-center gap-2 rounded-full border border-orange-300 bg-white px-7 py-3.5 font-semibold text-slate-900 transition hover:bg-orange-50"
           >
             <span className="flex h-5 w-5 items-center justify-center rounded-full bg-orange-500">
               <Play className="h-2.5 w-2.5 fill-white text-white" />
             </span>
             Watch Demo
-          </a>
+          </button>
         </div>
 
         <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-3">
@@ -69,7 +77,11 @@ const Hero = () => (
       alt="TableTap QR code stand on a restaurant table"
       className="block h-72 w-full object-cover object-[60%_center] sm:h-96 lg:hidden"
     />
-  </section>
-);
+    </section>
+
+    <DemoModal open={showDemo} onClose={() => setShowDemo(false)} />
+    </>
+  );
+};
 
 export default Hero;

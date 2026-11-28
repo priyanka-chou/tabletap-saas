@@ -5,8 +5,260 @@ datasource db {
 }
 
 // The generator turns this schema into a typed Prisma Client for the app.
-// Output lives outside src/ so the existing TypeScript build stays unchanged.
+// Output lives under src/ so TypeScript can compile it with the rest of the app.
 generator client {
   provider = "prisma-client"
-  output   = "../generated/prisma"
+  output   = "../src/generated/prisma"
+}
+
+// Account roles. OWNER is the default; STAFF is reserved for future
+// staff-member accounts that belong to a restaurant.
+enum Role {
+  OWNER
+  STAFF
+}
+
+// OtpType distinguishes which flow a code belongs to, so a REGISTRATION code
+// can never be used for a password reset and vice versa.
+enum OtpType {
+  REGISTRATION
+  RESET_PASSWORD
+}
+
+// Plan keys are stable identifiers used by the billing flow.
+enum PlanKey {
+  FREE_TRIAL
+  BASIC
+  PRO
+}
+
+// Subscription lifecycle states.
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+// One row per TableTap account. Created when the REGISTRATION OTP is verified
+// (the pending row is promoted into this table inside a transaction).
+model User {
+  id        String   @id @default(cuid())
+  name      String
+  email     String   @unique
+  password  String // bcrypt hash — never returned to clients
+  role      Role     @default(OWNER)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  restaurant Restaurant?
+
+  @@map("users")
+}
+
+// Staging table for the signup flow. A row is written on /auth/signup;
+// it only becomes a real User when the REGISTRATION OTP is verified.
+// Upserted on re-signup so a second attempt refreshes the credentials.
+model PendingUser {
+  id             String   @id @default(cuid())
+  name           String
+  email          String   @unique
+  password       String // bcrypt hash
+  restaurantName String
+  createdAt      DateTime @default(now())
+
+  @@map("pending_users")
+}
+
+// One row per OTP issued. A new row is created on every send/resend; only the
+// latest row of a given email + type is considered valid. The code is stored
+// hashed (SHA-256 hex digest) — never in plain text.
+model OtpVerification {
+  id        String    @id @default(cuid())
+  email     String
+  otpHash   String    @db.VarChar(64)
+  type      OtpType
+  attempts  Int       @default(0)
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+
+  @@index([email, type])
+  @@index([expiresAt])
+  @@map("otp_verifications")
+}
+
+// One row per restaurant. Created alongside its owner when the REGISTRATION
+// OTP is verified.
+model Restaurant {
+  id        String   @id @default(cuid())
+  ownerId   String   @unique
+  name      String
+  slug      String   @unique
+  phone     String?
+  address   String?
+  logoUrl   String?
+  settings  Json?
+  operatingHours Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  owner        User           @relation(fields: [ownerId], references: [id])
+  subscription Subscription?
+  menuItems    MenuItem[]
+  tables       Table[]
+  orders       Order[]
+  staff        Staff[]
+
+  @@map("restaurants")
+}
+
+// Fixed catalog of billing plans, seeded by prisma/seed.ts.
+model Plan {
+  id           String  @id @default(cuid())
+  key          PlanKey @unique
+  name         String
+  priceInr     Int
+  tagline      String
+  maxTables    Int?
+  maxMenuItems Int?
+
+  subscriptions Subscription[]
+
+  @@map("plans")
+}
+
+// One active row per restaurant (owner has exactly one subscription).
+model Subscription {
+  id           String             @id @default(cuid())
+  restaurantId String             @unique
+  planId       String
+  status       SubscriptionStatus
+  startsAt     DateTime
+  endsAt       DateTime?
+  createdAt    DateTime           @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  plan       Plan       @relation(fields: [planId], references: [id])
+
+  @@map("subscriptions")
+}
+
+
+// One row per menu item, belonging to exactly one restaurant.
+model MenuItem {
+  id           String     @id @default(uuid())
+  restaurantId String
+  name         String
+  description  String     @default("")
+  category     String
+  price        Int
+  imageUrl     String     @default("")
+  available    Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+
+  @@index([restaurantId])
+  @@map("menu_items")
+}
+
+// ─── Table ────────────────────────────────────────────────────────────────
+
+// A physical dining table belonging to a restaurant. Status is the
+// current operational state; it is updated by the order flow:
+//   - Order created on a table → status becomes "Occupied"
+//   - Order completed/cancelled on a table → status becomes "Available"
+// The owner can also set the status manually from the Tables page.
+model Table {
+  id           String   @id @default(cuid())
+  restaurantId String
+  number       Int
+  capacity     Int
+  status       String   @default("Available") // "Available" | "Occupied" | "Reserved"
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  orders       Order[]
+
+  @@unique([restaurantId, number])
+  @@index([restaurantId])
+  @@map("tables")
+}
+
+// ─── Staff ────────────────────────────────────────────────────────────────
+
+// A staff member belonging to a restaurant. The `role` is a string so the
+// UI can show its exact badge styling; the schema keeps it simple for now
+// and the validation layer enforces the allowed set.
+model Staff {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  email        String
+  phone        String?
+  role         String   // "Manager" | "Waiter" | "Kitchen Staff" | "Cashier"
+  status       String   @default("Active") // "Active" | "Inactive"
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+
+  @@unique([restaurantId, email])
+  @@index([restaurantId])
+  @@map("staff")
+}
+
+// ─── Order ────────────────────────────────────────────────────────────────
+
+// A single dining order. Belongs to a restaurant and optionally a Table
+// (dine-in). `number` is a human-readable per-restaurant counter (1, 2, 3…)
+// used for the UI display; the id is the cuid primary key.
+//
+// status workflow:
+//   New → Preparing → Ready → Served → Completed
+// Any non-terminal status can also be cancelled (Cancelled).
+// Terminal states: Completed, Cancelled.
+model Order {
+  id           String   @id @default(cuid())
+  restaurantId String
+  tableId      String?
+  number       Int
+  status       String   @default("New")
+  subtotal     Int      @default(0)
+  tax          Int      @default(0)
+  discount     Int      @default(0)
+  total        Int      @default(0)
+  paymentMethod String?
+  paymentStatus String?
+  notes        String?
+  placedAt     DateTime @default(now())
+  completedAt  DateTime?
+
+  restaurant   Restaurant   @relation(fields: [restaurantId], references: [id])
+  table        Table?       @relation(fields: [tableId], references: [id])
+  items        OrderItem[]
+
+  @@index([restaurantId, placedAt])
+  @@index([restaurantId, status])
+  @@map("orders")
+}
+
+// One line item on an order. `menuItemId` is optional so the order
+// survives even if the menu item is later deleted; the `name` and `price`
+// are snapshotted at order time so historical orders are not affected by
+// later menu edits.
+model OrderItem {
+  id          String @id @default(cuid())
+  orderId     String
+  menuItemId  String?
+  name        String
+  quantity    Int
+  price       Int
+
+  order       Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("order_items")
 }

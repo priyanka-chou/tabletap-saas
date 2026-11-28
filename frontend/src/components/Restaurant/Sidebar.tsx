@@ -15,23 +15,25 @@ import {
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { NavLink, useNavigate } from "react-router-dom";
+import { logout } from "../../services/authApi";
 
 type NavItem = {
   label: string;
   icon: LucideIcon;
-  active?: boolean;
+  to: string;
 };
 
 const navItems: NavItem[] = [
-  { label: "Dashboard", icon: LayoutDashboard, active: true },
-  { label: "Menu", icon: UtensilsCrossed },
-  { label: "Tables", icon: Table2 },
-  { label: "Orders", icon: ShoppingBag },
-  { label: "Kitchen", icon: CookingPot },
-  { label: "Staff", icon: Users },
-  { label: "Reports", icon: BarChart3 },
-  { label: "Billing", icon: ReceiptText },
-  { label: "Settings", icon: Settings },
+  { label: "Dashboard", icon: LayoutDashboard, to: "/restaurant/dashboard" },
+  { label: "Menu", icon: UtensilsCrossed, to: "/restaurant/menu" },
+  { label: "Tables", icon: Table2, to: "/restaurant/tables" },
+  { label: "Orders", icon: ShoppingBag, to: "/restaurant/orders" },
+  { label: "Kitchen", icon: CookingPot, to: "/restaurant/kitchen" },
+  { label: "Staff", icon: Users, to: "/restaurant/staff" },
+  { label: "Reports", icon: BarChart3, to: "/restaurant/reports" },
+  { label: "Billing", icon: ReceiptText, to: "/restaurant/billing" },
+  { label: "Settings", icon: Settings, to: "/restaurant/settings" },
 ];
 
 type SidebarContentProps = {
@@ -51,7 +53,22 @@ function SidebarContent({
   onNavigate,
   onClose,
 }: SidebarContentProps) {
+  const navigate = useNavigate();
   const toggleLabel = isTabletExpanded ? "Collapse sidebar" : "Expand sidebar";
+
+  const handleLogout = async () => {
+    await logout();
+    navigate("/login");
+  };
+
+  const linkClass = ({ isActive }: { isActive: boolean }) =>
+    `flex w-full items-center rounded-xl py-3 text-sm font-medium transition ${
+      compact ? "justify-center" : "gap-3 px-3"
+    } ${
+      isActive
+        ? "bg-orange-50 text-orange-600 shadow-sm"
+        : "text-slate-600 hover:bg-orange-50 hover:text-orange-600"
+    }`;
 
   return (
     <div className="flex h-full flex-col bg-white">
@@ -112,25 +129,19 @@ function SidebarContent({
         )}
 
         <div className="space-y-1">
-          {navItems.map(({ label, icon: Icon, active }) => (
-            <button
+          {navItems.map(({ label, icon: Icon, to }) => (
+            <NavLink
               key={label}
-              type="button"
-              onClick={onNavigate}
+              to={to}
+              className={linkClass}
               title={compact ? label : undefined}
               aria-label={compact ? label : undefined}
-              className={`flex w-full items-center rounded-xl py-3 text-sm font-medium transition ${
-                compact ? "justify-center" : "gap-3 px-3"
-              } ${
-                active
-                  ? "bg-orange-50 text-orange-600 shadow-sm"
-                  : "text-slate-600 hover:bg-orange-50 hover:text-orange-600"
-              }`}
-              aria-current={active ? "page" : undefined}
+              onClick={onNavigate}
+              end={to === "/restaurant/dashboard"}
             >
               <Icon className="h-5 w-5 shrink-0" strokeWidth={1.8} />
               {!compact && label}
-            </button>
+            </NavLink>
           ))}
         </div>
       </nav>
@@ -138,7 +149,7 @@ function SidebarContent({
       <div className={`border-t border-orange-100 ${compact ? "p-2" : "p-4"}`}>
         <button
           type="button"
-          onClick={onNavigate}
+          onClick={handleLogout}
           title={compact ? "Logout" : undefined}
           aria-label={compact ? "Logout" : undefined}
           className={`flex w-full items-center rounded-xl py-3 text-sm font-medium text-slate-600 transition hover:bg-red-50 hover:text-red-600 ${

@@ -1,4 +1,5 @@
 import { ArrowRight, Check } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
 type Plan = {
   name: string;
@@ -40,8 +41,11 @@ const plans: Plan[] = [
   },
 ];
 
-const Pricing = () => (
-  <section id="pricing" className="mx-auto max-w-7xl px-6 py-16">
+const Pricing = () => {
+  const navigate = useNavigate();
+
+  return (
+    <section id="pricing" className="mx-auto max-w-7xl px-6 py-16">
     <div className="text-center">
       <h2 className="text-4xl font-extrabold text-slate-900">
         Simple &amp; Transparent Pricing
@@ -76,7 +80,7 @@ const Pricing = () => (
             </span>
           </p>
 
-          <div className="my-6 h-px bg-orange-100" />
+          <div className="my-6 h-px bg-orange-100 " />
           <ul className="space-y-3">
             {plan.features.map((item) => (
               <li key={item} className="flex gap-2 text-sm text-slate-700">
@@ -88,7 +92,14 @@ const Pricing = () => (
 
           <button
             type="button"
-            className={`mt-auto inline-flex items-center justify-center gap-2 rounded-full px-6 py-3 font-semibold transition ${
+            onClick={() => {
+              if (plan.name === "FREE TRIAL") {
+                navigate("/signup");
+              } else {
+                navigate(`/signup?plan=${plan.name}`);
+              }
+            }}
+            className={`mt-auto inline-flex items-center justify-center gap-2 rounded-full px-6 py-3 font-semibold transition  ${
               plan.recommended
                 ? "bg-orange-500 text-white shadow-lg shadow-orange-200 hover:bg-orange-600"
                 : "border border-orange-300 text-slate-900 hover:bg-orange-50"
@@ -100,6 +111,7 @@ const Pricing = () => (
       ))}
     </div>
   </section>
-);
+  );
+};
 
 export default Pricing;
