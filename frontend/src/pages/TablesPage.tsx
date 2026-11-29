@@ -1,20 +1,52 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useState,
   type FormEvent,
 } from "react";
-import { Pencil, Plus, Table2, Users, X } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Download,
+  Pencil,
+  Plus,
+  Power,
+  Printer,
+  QrCode,
+  RefreshCw,
+  Table2,
+  Users,
+  X,
+} from "lucide-react";
+import QRCode from "qrcode";
 import {
   getTables,
   createTable,
   updateTable,
   updateTableStatus,
+  updateTableEnabled,
+  regenerateTableQr,
   deleteTable,
   toTablesApiError,
   type Table,
   type TableStatus,
 } from "../services/tablesApi";
+import { getRestaurant, type Restaurant } from "../services/restaurantApi";
+
+// ── QR helpers ────────────────────────────────────────────────────────────
+
+/** Build the absolute customer menu URL a table's QR code points at. */
+function buildQrUrl(slug: string, token: string): string {
+  const origin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "http://localhost:5173";
+  // The customer URL carries the QR token in the `table` param. It is a
+  // random opaque token string — NOT the numeric table id/number — and the
+  // backend resolves restaurant + table from it.
+  return `${origin}/customer/menu?slug=${encodeURIComponent(slug)}&table=${encodeURIComponent(token)}`;
+}
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -48,10 +80,214 @@ const STATUS_STYLES: Record<TableStatus, { badge: string; dot: string }> = {
 
 const STATUS_ORDER: TableStatus[] = ["Available", "Occupied", "Reserved"];
 
+// ── QR code card (per table) ──────────────────────────────────────────────
+
+interface TableQrCardProps {
+  table: Table;
+  restaurant: Restaurant | null;
+  onRegenerate: (table: Table) => Promise<void>;
+  onToggleEnabled: (table: Table) => Promise<void>;
+  onCopied: (ok: boolean) => void;
+}
+
+const TableQrCard = ({
+  table,
+  restaurant,
+  onRegenerate,
+  onToggleEnabled,
+  onCopied,
+}: TableQrCardProps) => {
+  const [qrDataUrl, setQrDataUrl] = useState("");
+  const [regenerating, setRegenerating] = useState(false);
+  const [toggling, setToggling] = useState(false);
+
+  const url = restaurant ? buildQrUrl(restaurant.slug, table.qrToken) : "";
+
+  // Render the QR as a data URL whenever the token (or restaurant) changes.
+  useEffect(() => {
+    let active = true;
+    if (!url) {
+      setQrDataUrl("");
+      return;
+    }
+    QRCode.toDataURL(url, {
+      margin: 1,
+      width: 240,
+      color: { dark: "#0f172a", light: "#ffffff" },
+    })
+      .then((dataUrl: string) => {
+        if (active) setQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [url]);
+
+  const downloadQr = async () => {
+    if (!url) return;
+    // Regenerate a high-res PNG on demand for a crisp download.
+    const png = await QRCode.toDataURL(url, { margin: 2, width: 512 });
+    const link = document.createElement("a");
+    link.href = png;
+    link.download = `tabletap-table-${table.number}-qr.png`;
+    link.click();
+  };
+
+  const printQr = () => {
+    if (!url) return;
+    // Print the QR (with the table number label) via a hidden iframe so the
+    // owner can print it to tape on the table. No new dependencies.
+    const win = window.open(
+      "",
+      "_blank",
+      "width=420,height=520,noopener,noreferrer",
+    );
+    if (!win) return;
+    win.document.write(
+      `<!doctype html><html><head><meta charset="utf-8" />` +
+        `<title>Table ${table.number} — QR</title>` +
+        `<style>body{font-family:system-ui,sans-serif;display:flex;flex-direction:` +
+        `column;align-items:center;gap:12px;padding:24px;text-align:center}` +
+        `h1{font-size:20px;margin:0}img{width:280px;height:280px}` +
+        `.hint{font-size:12px;color:#64748b}</style></head>` +
+        `<body><h1>Table ${table.number}</h1>` +
+        `<img src="${qrDataUrl}" alt="QR for table ${table.number}" />` +
+        `<p class="hint">Scan to order at Table ${table.number}</p>` +
+        `<script>window.onload=function(){window.print();}</script>` +
+        `</body></html>`,
+    );
+    win.document.close();
+  };
+
+  const copyToken = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      onCopied(true);
+    } catch {
+      onCopied(false);
+    }
+  };
+
+  const handleRegenerate = async () => {
+    setRegenerating(true);
+    try {
+      await onRegenerate(table);
+    } finally {
+      setRegenerating(false);
+    }
+  };
+
+  const handleToggle = async () => {
+    setToggling(true);
+    try {
+      await onToggleEnabled(table);
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  return (
+    <div className="mt-3 rounded-xl border border-orange-100 bg-orange-50/30 p-3">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+          <QrCode className="h-3.5 w-3.5 text-orange-500" />
+          QR code
+        </div>
+        <button
+          type="button"
+          onClick={handleRegenerate}
+          disabled={regenerating}
+          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 transition hover:bg-orange-100 hover:text-orange-600 disabled:opacity-50"
+          title="Generate a new QR token (old code stops working)"
+        >
+          <RefreshCw className={`h-3 w-3 ${regenerating ? "animate-spin" : ""}`} />
+          Regenerate
+        </button>
+      </div>
+
+      <div className="mt-2 flex items-center gap-3">
+        <div className="grid h-28 w-28 shrink-0 place-items-center overflow-hidden rounded-lg border border-orange-100 bg-white">
+          {qrDataUrl ? (
+            <img
+              src={qrDataUrl}
+              alt={`QR code for table ${table.number}`}
+              className="h-full w-full object-contain"
+            />
+          ) : (
+            <span className="h-6 w-6 animate-pulse rounded bg-orange-100" />
+          )}
+        </div>
+
+        <div className="flex flex-1 flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={downloadQr}
+            disabled={!qrDataUrl}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-orange-100 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-orange-50 disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5" /> Download
+          </button>
+          <button
+            type="button"
+            onClick={printQr}
+            disabled={!qrDataUrl}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-orange-100 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-orange-50 disabled:opacity-40"
+          >
+            <Printer className="h-3.5 w-3.5" /> Print
+          </button>
+          <button
+            type="button"
+            onClick={copyToken}
+            disabled={!url}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-orange-100 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-orange-50 disabled:opacity-40"
+          >
+            <Copy className="h-3.5 w-3.5" /> Copy link
+          </button>
+        </div>
+      </div>
+
+      {/* Enable / disable */}
+      <div className="mt-3 flex items-center justify-between border-t border-orange-100 pt-3">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+          <Power
+            className={`h-3.5 w-3.5 ${table.enabled ? "text-emerald-500" : "text-slate-400"}`}
+          />
+          {table.enabled ? "Enabled — accepts orders" : "Disabled — no new orders"}
+        </div>
+        <button
+          type="button"
+          onClick={handleToggle}
+          disabled={toggling}
+          role="switch"
+          aria-checked={table.enabled}
+          className={`relative h-5 w-9 rounded-full transition ${
+            table.enabled ? "bg-emerald-500" : "bg-slate-300"
+          } ${toggling ? "opacity-60" : ""}`}
+          aria-label={
+            table.enabled
+              ? `Disable table ${table.number}`
+              : `Enable table ${table.number}`
+          }
+        >
+          <span
+            className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition ${
+              table.enabled ? "left-4.5 translate-x-[18px]" : "left-0.5"
+            }`}
+          />
+        </button>
+      </div>
+    </div>
+  );
+};
+
 // ── Page ──────────────────────────────────────────────────────────────────
 
 const TablesPage = () => {
   const [tables, setTables] = useState<Table[]>([]);
+  const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [modal, setModal] = useState<ModalState>({ mode: "closed" });
@@ -60,6 +296,7 @@ const TablesPage = () => {
     capacity: "",
     status: "Available",
   });
+  const [copied, setCopied] = useState(false);
 
   const fetchTables = useCallback(() => {
     setLoading(true);
@@ -73,6 +310,15 @@ const TablesPage = () => {
   useEffect(() => {
     fetchTables();
   }, [fetchTables]);
+
+  // Fetch the caller's restaurant once (for its slug, used in the QR URL).
+  useEffect(() => {
+    getRestaurant()
+      .then(setRestaurant)
+      .catch(() => {
+        /* slug stays null; QR links show empty until it loads */
+      });
+  }, []);
 
   const openAdd = () => {
     setForm({ number: "", capacity: "", status: "Available" });
@@ -97,6 +343,33 @@ const TablesPage = () => {
       const updated = await updateTableStatus(id, status);
       setTables((prev) =>
         prev.map((table) => (table.id === id ? updated : table)),
+      );
+    } catch (err) {
+      setPageError(toTablesApiError(err).message);
+    }
+  };
+
+  const handleToggleEnabled = async (table: Table) => {
+    // Optimistic flip
+    const nextEnabled = !table.enabled;
+    setTables((prev) =>
+      prev.map((t) => (t.id === table.id ? { ...t, enabled: nextEnabled } : t)),
+    );
+    try {
+      const updated = await updateTableEnabled(table.id, nextEnabled);
+      setTables((prev) =>
+        prev.map((t) => (t.id === table.id ? updated : t)),
+      );
+    } catch (err) {
+      setPageError(toTablesApiError(err).message);
+    }
+  };
+
+  const handleRegenerateQr = async (table: Table) => {
+    try {
+      const updated = await regenerateTableQr(table.id);
+      setTables((prev) =>
+        prev.map((t) => (t.id === table.id ? updated : t)),
       );
     } catch (err) {
       setPageError(toTablesApiError(err).message);
@@ -143,10 +416,29 @@ const TablesPage = () => {
     }
   };
 
+  const handleCopied = (ok: boolean) => {
+    setCopied(ok);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
   const inputClass =
     "w-full rounded-xl border border-orange-100 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-orange-400 focus:ring-2 focus:ring-orange-100";
 
   const labelClass = "mb-1.5 block text-sm font-semibold text-slate-700";
+
+  // A tiny toast for copy feedback (reuses the project's Toast look).
+  const toast = useMemo(
+    () =>
+      copied ? (
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2">
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-700 shadow-lg">
+            <Check className="h-4 w-4" />
+            Table link copied
+          </div>
+        </div>
+      ) : null,
+    [copied],
+  );
 
   return (
     <>
@@ -156,7 +448,7 @@ const TablesPage = () => {
             Tables
           </h1>
           <p className="mt-1 text-base text-slate-600">
-            Manage your restaurant&apos;s tables and seating
+            Manage your restaurant&apos;s tables, seating, and QR codes
           </p>
         </div>
         <button
@@ -186,7 +478,7 @@ const TablesPage = () => {
       )}
 
       {/* Status legend */}
-      <div className="mt-6 flex flex-wrap gap-4">
+      <div className="mt-6 flex flex-wrap items-center gap-4">
         {STATUS_ORDER.map((status) => (
           <div key={status} className="flex items-center gap-2">
             <span
@@ -215,11 +507,13 @@ const TablesPage = () => {
           </p>
         </div>
       ) : (
-        <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {tables.map((table) => (
             <article
               key={table.id}
-              className="flex flex-col rounded-2xl border border-orange-100 bg-white p-4 shadow-sm transition hover:shadow-md"
+              className={`flex flex-col rounded-2xl border bg-white p-4 shadow-sm transition hover:shadow-md ${
+                table.enabled ? "border-orange-100" : "border-slate-200 opacity-70"
+              }`}
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -281,10 +575,21 @@ const TablesPage = () => {
                   ))}
                 </div>
               </div>
+
+              {/* QR code panel */}
+              <TableQrCard
+                table={table}
+                restaurant={restaurant}
+                onRegenerate={handleRegenerateQr}
+                onToggleEnabled={handleToggleEnabled}
+                onCopied={handleCopied}
+              />
             </article>
           ))}
         </div>
       )}
+
+      {toast}
 
       {/* Add / Edit modal */}
       {modal.mode !== "closed" && (

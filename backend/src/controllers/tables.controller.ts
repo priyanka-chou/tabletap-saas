@@ -5,6 +5,7 @@ import {
   createTable,
   updateTable,
   updateTableStatus,
+  regenerateTableQr,
   deleteTable,
 } from "../services/tables.service.js";
 import {
@@ -80,6 +81,17 @@ export const updateTableStatusHandler = asyncHandler(
     const { status } = validateTableStatus(req.body);
     const table = await updateTableStatus(restaurantId, id, status);
     successResponse(res, 200, "Table status updated", table);
+  },
+);
+
+// ─── POST /api/tables/:id/regenerate-qr ─────────────────────────────────
+
+export const regenerateTableQrHandler = asyncHandler(
+  async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
+    const restaurantId = await getRestaurantIdFromRequest(req);
+    const id = extractRouteId(req.params.id);
+    const table = await regenerateTableQr(restaurantId, id);
+    successResponse(res, 200, "Table QR token regenerated", table);
   },
 );
 

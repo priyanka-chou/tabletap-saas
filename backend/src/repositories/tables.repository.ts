@@ -1,5 +1,5 @@
 import { prisma } from "../config/prisma.js";
-import type { Prisma, Table } from "../generated/prisma/client.js";
+import type { Prisma, Table, Restaurant } from "../generated/prisma/client.js";
 
 /**
  * Table repository — database operations for the Table model.
@@ -14,12 +14,16 @@ export interface CreateTableData {
   number: number;
   capacity: number;
   status: string;
+  enabled?: boolean;
+  qrToken?: string;
 }
 
 export interface UpdateTableData {
   number?: number;
   capacity?: number;
   status?: string;
+  enabled?: boolean;
+  qrToken?: string;
 }
 
 export interface TableRepository {
@@ -32,6 +36,14 @@ export interface TableRepository {
     restaurantId: string,
     number: number,
   ): Promise<Table | null>;
+  /**
+   * Look up a table by its QR token, joining through to the owning
+   * restaurant. Used by the public customer flow to resolve which
+   * restaurant + table a scanned token belongs to — the token is the only
+   * thing the client is trusted to supply. Returns null for an unknown or
+   * already-regenerated token.
+   */
+  findByQrToken(qrToken: string): Promise<(Table & { restaurant: Restaurant }) | null>;
   create(restaurantId: string, data: CreateTableData): Promise<Table>;
   update(
     restaurantId: string,
@@ -69,7 +81,27 @@ export class TableRepositoryImpl implements TableRepository {
 
   async create(restaurantId: string, data: CreateTableData): Promise<Table> {
     return prisma.table.create({
-      data: { ...data, restaurantId },
+      data: {
+        ...data,
+        restaurantId,
+        // Default the operational status for new tables when the caller does
+        // not supply one.
+        status: data.status ?? "Available",
+      },
+    });
+  }
+
+  /**
+   * Resolve a table (and its owning restaurant) from a QR token. The token
+   * is unique across all restaurants, so this is a global lookup — the
+   * restaurant is reached via the relation, never trusted from the client.
+   */
+  async findByQrToken(
+    qrToken: string,
+  ): Promise<(Table & { restaurant: Restaurant }) | null> {
+    return prisma.table.findFirst({
+      where: { qrToken },
+      include: { restaurant: true },
     });
   }
 

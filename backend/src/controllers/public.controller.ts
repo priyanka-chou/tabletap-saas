@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 
 import {
   getPublicMenuBySlug,
+  getPublicMenuByQrToken,
   createPublicOrder,
 } from "../services/public.service.js";
 import { AppError } from "../error/AppError.js";
@@ -11,12 +12,19 @@ import { successResponse } from "../utils/apiResponse.js";
 /**
  * Public endpoints — no authentication.
  *
- * These are the customer-facing surface: a diner scans a QR code that
- * points at /customer/menu?slug=<restaurant-slug>&table=<n>. The frontend
- * calls these endpoints to render the menu and create an order.
+ * These are the customer-facing surface: a diner scans a table's QR code,
+ * which points at a URL carrying the table's QR token (and the restaurant
+ * slug for readability). The frontend calls these endpoints to render the
+ * menu and to place an order.
+ *
+ * Security: the QR token is the single trusted identifier. The backend
+ * resolves the owning restaurant + table from the token, so a customer
+ * cannot edit a restaurantId/tableId in the browser and place an order for
+ * a different restaurant.
  */
 
 // ─── GET /api/public/menu/:slug ──────────────────────────────────────────
+// Backward-compatible slug-based menu fetch (QR URLs still carry the slug).
 
 export const getPublicMenuHandler = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
@@ -29,27 +37,37 @@ export const getPublicMenuHandler = asyncHandler(
   },
 );
 
-// ─── POST /api/public/menu/:slug/orders ─────────────────────────────────
-// Body: { tableNumber: number, items: [{ menuItemId, quantity }],
-//        taxRate?, discount? }
+// ─── GET /api/public/qr/:qrToken/menu ───────────────────────────────────
+// Resolve the menu + table from a scanned QR token.
 
-export const createPublicOrderHandler = asyncHandler(
+export const getPublicMenuByQrHandler = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
-    const slug = req.params.slug;
-    if (typeof slug !== "string" || slug.trim() === "") {
-      throw new AppError("Restaurant slug is required", 400);
+    const qrToken = req.params.qrToken;
+    if (typeof qrToken !== "string" || qrToken.trim() === "") {
+      throw new AppError("QR token is required", 400);
+    }
+    const data = await getPublicMenuByQrToken(qrToken.trim());
+    successResponse(res, 200, "Public menu fetched successfully", data);
+  },
+);
+
+// ─── POST /api/public/qr/:qrToken/orders ───────────────────────────────
+// Body: { items: [{ menuItemId, quantity }], discount? }
+// The table + restaurant are resolved from the QR token in the path, not
+// from anything the client could tamper with.
+
+export const createPublicOrderByQrHandler = asyncHandler(
+  async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
+    const qrToken = req.params.qrToken;
+    if (typeof qrToken !== "string" || qrToken.trim() === "") {
+      throw new AppError("QR token is required", 400);
     }
 
     const raw = req.body as {
-      tableNumber?: unknown;
       items?: unknown;
-      taxRate?: unknown;
       discount?: unknown;
     };
 
-    if (typeof raw.tableNumber !== "number" || raw.tableNumber < 1) {
-      throw new AppError("tableNumber must be a positive integer", 400);
-    }
     if (!Array.isArray(raw.items) || raw.items.length === 0) {
       throw new AppError("items is required and must be a non-empty array", 400);
     }
@@ -67,10 +85,8 @@ export const createPublicOrderHandler = asyncHandler(
       return { menuItemId: item.menuItemId, quantity: item.quantity };
     });
 
-    const data = await createPublicOrder(slug.trim(), {
-      tableNumber: raw.tableNumber,
+    const data = await createPublicOrder(qrToken.trim(), {
       items,
-      taxRate: typeof raw.taxRate === "number" ? raw.taxRate : undefined,
       discount: typeof raw.discount === "number" ? raw.discount : undefined,
     });
 

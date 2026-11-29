@@ -53,7 +53,39 @@ export async function getPublicMenuBySlug(
   if (!restaurant) {
     throw new AppError("Restaurant not found", 404);
   }
+  return buildPublicMenuResponse(restaurant);
+}
 
+/**
+ * Public menu lookup by table QR token. Used by /customer/menu when the URL
+ * was produced by scanning a table's QR code. Resolving by token ties the
+ * menu the customer sees to the exact restaurant + table of the scan, and
+ * surfaces the table number for the header / order summary.
+ */
+export interface PublicMenuByQrResponse extends PublicMenuResponse {
+  /** Present when the QR token resolves to a known table. */
+  tableNumber: number | null;
+}
+
+export async function getPublicMenuByQrToken(
+  qrToken: string,
+): Promise<PublicMenuByQrResponse> {
+  // The token may be missing / invalid (a customer who edited the URL). In
+  // that case we still cannot safely load a menu, so reject it.
+  const table = await prisma.table.findUnique({
+    where: { qrToken },
+    include: { restaurant: true },
+  });
+  if (!table) {
+    throw new AppError("Invalid table QR code", 400);
+  }
+  const base = await buildPublicMenuResponse(table.restaurant);
+  return { ...base, tableNumber: table.number };
+}
+
+async function buildPublicMenuResponse(
+  restaurant: Restaurant,
+): Promise<PublicMenuResponse> {
   const items = await prisma.menuItem.findMany({
     where: { restaurantId: restaurant.id, available: true },
     orderBy: { category: "asc" },
@@ -91,23 +123,24 @@ export async function getPublicMenuBySlug(
 }
 
 /**
- * Public order creation: a customer places an order on a specific table
- * at a specific restaurant (identified by slug). No auth required — the
- * table number in the query is trusted from the customer's device.
+ * Public order creation: a customer places an order on the table whose QR
+ * token they scanned. No auth required — the customer's device only ever
+ * supplies the QR token, which the backend uses to resolve BOTH the table
+ * and its owning restaurant. This prevents a customer from editing a
+ * restaurantId/tableId in the browser and placing an order for a different
+ * restaurant.
  *
  * The order is created with status "New" and the table is marked
- * "Occupied". This mirrors the authenticated createOrder service but is
- * keyed by slug instead of restaurantId.
+ * "Occupied". A disabled table (enabled = false) is rejected so it cannot
+ * accept new orders.
  *
  * @returns the created order with its computed number, totals, and items.
  */
 export interface PublicCreateOrderInput {
-  tableNumber: number;
   items: Array<{
     menuItemId: string;
     quantity: number;
   }>;
-  taxRate?: number;
   discount?: number;
 }
 
@@ -115,23 +148,31 @@ export interface PublicCreateOrderResponse {
   order: Order & { items: OrderItem[] };
 }
 
+/**
+ * Create a public order for the table identified by `qrToken`.
+ *
+ * The token is the single source of truth for which table — and therefore
+ * which restaurant — the order belongs to; the backend resolves both from
+ * the token so a client can't redirect an order to a different restaurant.
+ */
 export async function createPublicOrder(
-  slug: string,
+  qrToken: string,
   input: PublicCreateOrderInput,
 ): Promise<PublicCreateOrderResponse> {
-  const restaurant = await prisma.restaurant.findUnique({
-    where: { slug },
-  });
-  if (!restaurant) {
-    throw new AppError("Restaurant not found", 404);
-  }
-
-  // Find the table by number within this restaurant.
+  // Resolve the table (and its restaurant) from the QR token alone. A
+  // missing / stale / regenerated token yields no table.
   const table = await prisma.table.findFirst({
-    where: { restaurantId: restaurant.id, number: input.tableNumber },
+    where: { qrToken },
+    include: { restaurant: true },
   });
   if (!table) {
-    throw new AppError("Table not found for this restaurant", 404);
+    throw new AppError("Invalid table QR code", 400);
+  }
+  const restaurant = table.restaurant;
+
+  // A disabled table must not accept new orders.
+  if (!table.enabled) {
+    throw new AppError("This table is not accepting new orders", 400);
   }
 
   // Verify the menu items belong to this restaurant and fetch their

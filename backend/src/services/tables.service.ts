@@ -1,6 +1,7 @@
 import type { Table } from "../generated/prisma/client.js";
 import { tableRepository } from "../repositories/tables.repository.js";
 import { AppError } from "../error/AppError.js";
+import { randomBytes } from "node:crypto";
 import type {
   CreateTableInput,
   UpdateTableInput,
@@ -13,7 +14,23 @@ import type {
  * - All operations are scoped to a single restaurant.
  * - Uniqueness of (restaurantId, number) is enforced by the DB; the global
  *   error middleware maps P2002 → 409 with a field hint.
+ * - Each table carries a random, unique QR token (qrToken) generated here.
+ *   The token is the customer-facing identifier: the QR encodes a URL with
+ *   the token, and the public order flow resolves restaurant + table from
+ *   the token only.
  */
+
+/**
+ * Generate an unpredictable, high-entropy QR token.
+ *
+ * Uses crypto.randomBytes so tokens are not sequential or guessable (we
+ * explicitly do not reuse the table id or number as the token). 16 random
+ * bytes → 32 hex chars is compact enough to fit comfortably in a scannable
+ * QR while remaining effectively unique.
+ */
+export function generateQrToken(): string {
+  return randomBytes(16).toString("hex");
+}
 
 /** List every table for a restaurant, ordered by number. */
 export async function getTables(restaurantId: string): Promise<Table[]> {
@@ -30,7 +47,38 @@ export async function createTable(
   restaurantId: string,
   data: CreateTableInput,
 ): Promise<Table> {
-  return tableRepository.create(restaurantId, data);
+  // Every table gets a fresh, unique QR token and is enabled by default so
+  // it is immediately usable for customer ordering.
+  return tableRepository.create(restaurantId, {
+    ...data,
+    enabled: data.enabled ?? true,
+    qrToken: generateQrToken(),
+  });
+}
+
+/**
+ * Issue a brand-new QR token for a table, invalidating the previous one.
+ * Used when a table's QR code is lost / compromised or when the owner
+ * simply wants a fresh code. Ownership is enforced (404) when the table is
+ * not the caller's.
+ *
+ * @throws AppError (404) when the table does not exist or belongs to a
+ *   different restaurant.
+ */
+export async function regenerateTableQr(
+  restaurantId: string,
+  id: string,
+): Promise<Table> {
+  const table = await tableRepository.findTableByRestaurantAndId(
+    restaurantId,
+    id,
+  );
+  if (!table) {
+    throw new AppError("Table not found", 404);
+  }
+  return tableRepository.update(restaurantId, id, {
+    qrToken: generateQrToken(),
+  });
 }
 
 /**

@@ -15,12 +15,14 @@ export interface CreateTableInput {
   number: number;
   capacity: number;
   status: TableStatus;
+  enabled?: boolean;
 }
 
 export interface UpdateTableInput {
   number?: number;
   capacity?: number;
   status?: TableStatus;
+  enabled?: boolean;
 }
 
 /** Coerce a raw value into a positive integer >= 1. */
@@ -61,6 +63,14 @@ function coerceStatus(raw: unknown, required: boolean): TableStatus {
   return raw as TableStatus;
 }
 
+/** Coerce a raw value into a boolean. */
+function coerceBoolean(raw: unknown, field: string): boolean {
+  if (typeof raw !== "boolean") {
+    throw new ValidationError(`${field} must be a boolean`);
+  }
+  return raw;
+}
+
 export function validateCreateTable(body: unknown): CreateTableInput {
   if (body === null || typeof body !== "object") {
     throw new ValidationError("Request body must be a JSON object");
@@ -70,7 +80,9 @@ export function validateCreateTable(body: unknown): CreateTableInput {
   const capacity = coercePositiveInt(raw.capacity, "capacity", true);
   const status: TableStatus =
     raw.status === undefined ? "Available" : coerceStatus(raw.status, true);
-  return { number, capacity, status };
+  const enabled =
+    raw.enabled === undefined ? true : coerceBoolean(raw.enabled, "enabled");
+  return { number, capacity, status, enabled };
 }
 
 export function validateUpdateTable(body: unknown): UpdateTableInput {
@@ -88,7 +100,22 @@ export function validateUpdateTable(body: unknown): UpdateTableInput {
   if (raw.status !== undefined) {
     result.status = coerceStatus(raw.status, false);
   }
+  if (raw.enabled !== undefined) {
+    result.enabled = coerceBoolean(raw.enabled, "enabled");
+  }
   return result;
+}
+
+/** Fast-path enable/disable for the toggle on the Tables page. */
+export function validateTableEnabled(body: unknown): { enabled: boolean } {
+  if (body === null || typeof body !== "object") {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+  const raw = body as Record<string, unknown>;
+  if (raw.enabled === undefined) {
+    throw new ValidationError("enabled is required and must be a boolean");
+  }
+  return { enabled: coerceBoolean(raw.enabled, "enabled") };
 }
 
 /** For the inline status quick-change buttons on the Tables page. */

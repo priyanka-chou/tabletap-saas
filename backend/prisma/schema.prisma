@@ -170,12 +170,21 @@ model MenuItem {
 //   - Order created on a table → status becomes "Occupied"
 //   - Order completed/cancelled on a table → status becomes "Available"
 // The owner can also set the status manually from the Tables page.
+//
+// qrToken is a random, unique, opaque identifier stored in the DB. It is the
+// value a customer scans (the QR encodes the customer menu URL carrying it),
+// and the backend resolves the table — and therefore the restaurant — from
+// this token only, never from client-supplied ids. Regenerating the token
+// invalidates the old one. `enabled` gates whether the table may accept new
+// customer orders; a disabled table still keeps its history but rejects them.
 model Table {
   id           String   @id @default(cuid())
   restaurantId String
   number       Int
   capacity     Int
   status       String   @default("Available") // "Available" | "Occupied" | "Reserved"
+  enabled      Boolean  @default(true)
+  qrToken      String   @unique @default(cuid())
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

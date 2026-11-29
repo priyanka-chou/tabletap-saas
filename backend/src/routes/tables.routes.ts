@@ -10,6 +10,7 @@ import {
   createTableHandler,
   updateTableHandler,
   updateTableStatusHandler,
+  regenerateTableQrHandler,
   deleteTableHandler,
 } from "../controllers/tables.controller.js";
 import { authenticate } from "../middlewares/authenticate.js";
@@ -45,6 +46,9 @@ router.patch("/:id", authenticate, updateTableHandler);
 
 // PATCH /api/tables/:id/status
 router.patch("/:id/status", authenticate, updateTableStatusHandler);
+
+// POST /api/tables/:id/regenerate-qr
+router.post("/:id/regenerate-qr", authenticate, regenerateTableQrHandler);
 
 // DELETE /api/tables/:id
 router.delete("/:id", authenticate, deleteTableHandler);

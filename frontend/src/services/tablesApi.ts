@@ -9,18 +9,23 @@ export interface Table {
   number: number;
   capacity: number;
   status: TableStatus;
+  enabled: boolean;
+  /** Random, unique QR token — the value a customer scans to reach this table. */
+  qrToken: string;
 }
 
 export interface CreateTableInput {
   number: number;
   capacity: number;
   status: TableStatus;
+  enabled?: boolean;
 }
 
 export interface UpdateTableInput {
   number?: number;
   capacity?: number;
   status?: TableStatus;
+  enabled?: boolean;
 }
 
 interface SuccessEnvelope<T = unknown> {
@@ -88,6 +93,31 @@ export const deleteTable = async (
 ): Promise<{ id: string; deleted: boolean }> => {
   const response = await api.delete<SuccessEnvelope<{ id: string; deleted: boolean }>>(
     `/tables/${id}`,
+  );
+  return response.data.data;
+};
+
+/**
+ * Issue a brand-new QR token for a table, invalidating the old one.
+ * Used when a QR code is lost / compromised or the owner wants a fresh code.
+ */
+export const regenerateTableQr = async (
+  id: string,
+): Promise<Table> => {
+  const response = await api.post<SuccessEnvelope<Table>>(
+    `/tables/${id}/regenerate-qr`,
+  );
+  return response.data.data;
+};
+
+/** Fast-path enable/disable for the toggle on the Tables page. */
+export const updateTableEnabled = async (
+  id: string,
+  enabled: boolean,
+): Promise<Table> => {
+  const response = await api.patch<SuccessEnvelope<Table>>(
+    `/tables/${id}`,
+    { enabled },
   );
   return response.data.data;
 };

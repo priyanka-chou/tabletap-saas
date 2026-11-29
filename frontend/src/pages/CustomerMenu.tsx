@@ -20,8 +20,8 @@ import {
 import { formatPrice } from "../components/Customer/menuData";
 import type { Cart, CartItem, MenuItem, MenuCategory as MenuCategoryData } from "../components/Customer/types";
 import {
-  getPublicMenu,
-  createPublicOrder,
+  getPublicMenuByQrToken,
+  createPublicOrderByQrToken,
   toPublicMenuApiError,
   type PublicMenuItem,
   type PublicRestaurantInfo,
@@ -77,11 +77,15 @@ function groupItemsByCategory(
 
 const CustomerMenu = () => {
   const [searchParams] = useSearchParams();
-  const slug = searchParams.get("slug") ?? "";
-  const tableNumber = Number(searchParams.get("table") ?? 0) || undefined;
+  // The QR URL is /customer/menu?slug=<slug>&table=<qrToken>. The `table`
+  // param holds the table's random opaque QR token (a string — NOT the
+  // numeric table id/number). The backend uses it to resolve the exact
+  // restaurant + table, so it is the authoritative identifier.
+  const token = searchParams.get("table") ?? "";
 
   const [restaurant, setRestaurant] = useState<PublicRestaurantInfo | null>(null);
   const [items, setItems] = useState<PublicMenuItem[]>([]);
+  const [resolvedTableNumber, setResolvedTableNumber] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
 
@@ -90,18 +94,31 @@ const CustomerMenu = () => {
   const [orderPlaced, setOrderPlaced] = useState(false);
   const [orderError, setOrderError] = useState("");
 
+  // The table number shown in the header/summary comes from the table the
+  // backend resolved from the QR token.
+  const tableNumber = resolvedTableNumber;
+
   const fetchMenu = useCallback(() => {
-    if (!slug) return;
     setLoading(true);
     setPageError("");
-    getPublicMenu(slug)
-      .then((data) => {
-        setRestaurant(data.restaurant);
-        setItems(data.items);
-      })
-      .catch((err) => setPageError(toPublicMenuApiError(err).message))
-      .finally(() => setLoading(false));
-  }, [slug]);
+    if (token) {
+      // QR scan path: resolve the menu + table from the token.
+      getPublicMenuByQrToken(token)
+        .then((data) => {
+          setRestaurant(data.restaurant);
+          setItems(data.items);
+          setResolvedTableNumber(data.tableNumber);
+        })
+        .catch((err) => setPageError(toPublicMenuApiError(err).message))
+        .finally(() => setLoading(false));
+    } else {
+      // No token: the page can only be reached by scanning a table QR code.
+      setLoading(false);
+      setPageError(
+        "Missing table QR code. Please scan your table's QR code to open the menu.",
+      );
+    }
+  }, [token]);
 
   useEffect(() => {
     fetchMenu();
@@ -160,12 +177,11 @@ const CustomerMenu = () => {
   const total = subtotal + tax;
 
   const handlePlaceOrder = async () => {
-    if (!slug || itemCount === 0) return;
+    if (!token || itemCount === 0) return;
     setPlacingOrder(true);
     setOrderError("");
     try {
-      await createPublicOrder(slug, {
-        tableNumber: tableNumber ?? 1,
+      await createPublicOrderByQrToken(token, {
         items: cartItems.map((item) => ({
           menuItemId: item.id,
           quantity: item.quantity,
@@ -189,7 +205,7 @@ const CustomerMenu = () => {
     <div className="min-h-screen bg-[#fffaf5] text-slate-900">
       <RestaurantHeader
         restaurantName={restaurant?.name}
-        tableNumber={tableNumber !== undefined ? String(tableNumber) : undefined}
+        tableNumber={tableNumber != null ? String(tableNumber) : undefined}
         address={restaurant?.address ?? undefined}
         logoUrl={restaurant?.logoUrl ?? undefined}
       />
@@ -283,7 +299,7 @@ const CustomerMenu = () => {
                   onClear={clearCart}
                   onPlaceOrder={handlePlaceOrder}
                   placingOrder={placingOrder}
-                  tableNumber={tableNumber !== undefined ? String(tableNumber) : undefined}
+                  tableNumber={tableNumber != null ? String(tableNumber) : undefined}
                 />
               </aside>
             </div>

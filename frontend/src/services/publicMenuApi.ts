@@ -27,13 +27,16 @@ export interface PublicMenuResponse {
   items: PublicMenuItem[];
 }
 
+/** Menu fetched via a table's QR token; also carries the resolved table #. */
+export interface PublicMenuByQrResponse extends PublicMenuResponse {
+  tableNumber: number | null;
+}
+
 export interface PublicOrderInput {
-  tableNumber: number;
   items: Array<{
     menuItemId: string;
     quantity: number;
   }>;
-  taxRate?: number;
   discount?: number;
 }
 
@@ -76,15 +79,30 @@ export const getPublicMenu = async (
 };
 
 /**
- * Place a public (unauthenticated) order on a specific table at a
- * restaurant. "Pay at table" — no payment step.
+ * Fetch the menu + table for a scanned table QR token. The backend resolves
+ * the owning restaurant and table from the token, so the customer UI is tied
+ * to exactly the table that was scanned.
  */
-export const createPublicOrder = async (
-  slug: string,
+export const getPublicMenuByQrToken = async (
+  qrToken: string,
+): Promise<PublicMenuByQrResponse> => {
+  const response = await api.get<SuccessEnvelope<PublicMenuByQrResponse>>(
+    `/public/qr/${encodeURIComponent(qrToken)}/menu`,
+  );
+  return response.data.data;
+};
+
+/**
+ * Place an order for the table whose QR token was scanned. The backend uses
+ * the token to resolve the restaurant + table, so a customer cannot point
+ * the order at a different restaurant by editing the request.
+ */
+export const createPublicOrderByQrToken = async (
+  qrToken: string,
   payload: PublicOrderInput,
 ): Promise<unknown> => {
   const response = await api.post<SuccessEnvelope<unknown>>(
-    `/public/menu/${encodeURIComponent(slug)}/orders`,
+    `/public/qr/${encodeURIComponent(qrToken)}/orders`,
     payload,
   );
   return response.data.data;
