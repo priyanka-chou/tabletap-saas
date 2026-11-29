@@ -44,6 +44,7 @@ export interface RestaurantRepository {
   // Plan operations
   findPlans(): Promise<Plan[]>;
   findPlanByKey(key: PlanKey): Promise<Plan | null>;
+  findPlanById(id: string): Promise<Plan | null>;
 
   // Subscription operations
   findSubscriptionByRestaurantId(
@@ -144,6 +145,12 @@ export class RestaurantRepositoryImpl implements RestaurantRepository {
   async findPlanByKey(key: PlanKey): Promise<Plan | null> {
     return prisma.plan.findUnique({
       where: { key },
+    });
+  }
+
+  async findPlanById(id: string): Promise<Plan | null> {
+    return prisma.plan.findUnique({
+      where: { id },
     });
   }
 

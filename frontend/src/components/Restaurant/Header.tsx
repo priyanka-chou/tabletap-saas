@@ -1,4 +1,5 @@
 import { Bell, ChevronDown, Menu } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import type { AuthUser } from "../../services/authApi";
 
 // ── Role label mapping ──────────────────────────────────────────────────
@@ -39,7 +40,9 @@ const UserSkeleton = () => (
 
 // ── Component ───────────────────────────────────────────────────────────
 
-const Header = ({ isSidebarOpen, onMenuClick, user, isLoading }: HeaderProps) => (
+const Header = ({ isSidebarOpen, onMenuClick, user, isLoading }: HeaderProps) => {
+  const navigate = useNavigate();
+  return (
   <header className="sticky top-0 z-30 flex h-20 items-center justify-between border-b border-orange-100 bg-white/90 px-4 backdrop-blur sm:px-6">
     <div className="flex items-center gap-3">
       <button
@@ -67,7 +70,8 @@ const Header = ({ isSidebarOpen, onMenuClick, user, isLoading }: HeaderProps) =>
       <button
         type="button"
         className="relative grid h-10 w-10 place-items-center rounded-full border border-orange-100 text-slate-600 transition hover:bg-orange-50 hover:text-orange-600"
-        aria-label="Notifications"
+        aria-label="Notifications (coming soon)"
+        title="Notifications — coming soon"
       >
         <Bell className="h-5 w-5" />
         <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-orange-500 ring-2 ring-white" />
@@ -76,7 +80,12 @@ const Header = ({ isSidebarOpen, onMenuClick, user, isLoading }: HeaderProps) =>
       {isLoading || !user ? (
         <UserSkeleton />
       ) : (
-        <div className="flex items-center gap-2 rounded-full border border-orange-100 py-1 pl-1 pr-2 sm:pr-3">
+        <button
+          type="button"
+          onClick={() => navigate("/restaurant/settings")}
+          className="flex items-center gap-2 rounded-full border border-orange-100 py-1 pl-1 pr-2 transition hover:border-orange-200 hover:bg-orange-50 sm:pr-3"
+          aria-label="Open account settings"
+        >
           <span className="grid h-9 w-9 place-items-center rounded-full bg-orange-100 text-sm font-bold text-orange-700">
             {user.name.charAt(0).toUpperCase()}
           </span>
@@ -87,10 +96,11 @@ const Header = ({ isSidebarOpen, onMenuClick, user, isLoading }: HeaderProps) =>
             </p>
           </div>
           <ChevronDown className="hidden h-4 w-4 text-slate-400 sm:block" />
-        </div>
+        </button>
       )}
     </div>
   </header>
-);
+  );
+};
 
 export default Header;

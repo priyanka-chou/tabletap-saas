@@ -5,12 +5,7 @@ import {
   ShoppingBag,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import {
-  getDashboard,
-  toDashboardApiError,
-  type DashboardData,
-} from "../../services/dashboardApi";
-import { useCallback, useEffect, useState } from "react";
+import type { DashboardToday } from "../../services/dashboardApi";
 
 type Stat = {
   label: string;
@@ -20,7 +15,13 @@ type Stat = {
 };
 
 interface StatsCardsProps {
-  onRetry?: () => void;
+  /**
+   * The "today" block from the dashboard API, fetched by the parent. The
+   * stats render straight from this authoritative backend value — there is no
+   * local copy and no second fetch, so the numbers always match the rest of
+   * the dashboard.
+   */
+  today: DashboardToday | null;
 }
 
 const formatInr = (n: number) =>
@@ -30,50 +31,7 @@ const formatInr = (n: number) =>
     maximumFractionDigits: 0,
   }).format(n);
 
-const StatsCards = ({ onRetry }: StatsCardsProps) => {
-  // Load state
-  const { data, loading, error, retry } = useDashboardData();
-
-  if (loading) {
-    return (
-      <section
-        aria-label="Restaurant statistics"
-        className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4"
-      >
-        {[0, 1, 2, 3].map((i) => (
-          <article
-            key={i}
-            className="animate-pulse rounded-2xl border border-orange-100 bg-white p-5 shadow-sm"
-          >
-            <div className="h-4 w-20 rounded bg-orange-100" />
-            <div className="mt-3 h-8 w-24 rounded bg-orange-100" />
-          </article>
-        ))}
-      </section>
-    );
-  }
-
-  if (error) {
-    return (
-      <section
-        aria-label="Restaurant statistics error"
-        className="mt-8 rounded-2xl border border-red-200 bg-red-50 p-5 text-sm font-medium text-red-700"
-      >
-        <div className="flex items-center justify-between">
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={onRetry ?? retry}
-            className="rounded-lg bg-red-600 px-3 py-1 text-xs font-bold text-white hover:bg-red-700"
-          >
-            Retry
-          </button>
-        </div>
-      </section>
-    );
-  }
-
-  const today = data?.today;
+const StatsCards = ({ today }: StatsCardsProps) => {
   const stats: Stat[] = [
     {
       label: "Total Orders (Today)",
@@ -130,37 +88,5 @@ const StatsCards = ({ onRetry }: StatsCardsProps) => {
     </section>
   );
 };
-
-// ── Local hook to keep the component self-contained ─────────────────────
-
-function useDashboardData() {
-  const [state, setState] = useState<
-    | { loading: true; data?: never; error?: never }
-    | { loading: false; data: DashboardData; error?: never }
-    | { loading: false; data?: never; error: string }
-  >({ loading: true });
-
-  const fetch = useCallback(() => {
-    setState({ loading: true });
-    getDashboard()
-      .then((d) => setState({ loading: false, data: d }))
-      .catch((err) => {
-        const msg = toDashboardApiError(err).message;
-        setState({ loading: false, error: msg });
-      });
-  }, []);
-
-  useEffect(() => {
-    fetch();
-  }, [fetch]);
-
-  if (state.loading) {
-    return { data: undefined, loading: true, error: undefined, retry: fetch };
-  }
-  if ("error" in state && state.error) {
-    return { data: undefined, loading: false, error: state.error, retry: fetch };
-  }
-  return { data: state.data, loading: false, error: undefined, retry: fetch };
-}
 
 export default StatsCards;

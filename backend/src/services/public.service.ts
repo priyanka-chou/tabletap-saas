@@ -164,11 +164,14 @@ export async function createPublicOrder(
     });
   }
 
+  // Always use the restaurant's configured tax rate as the authoritative
+  // source. The frontend-sent taxRate is ignored to prevent a customer
+  // from overriding the restaurant's tax configuration.
   const settingsTaxRate =
     restaurant.settings && typeof restaurant.settings === "object"
       ? (restaurant.settings as { taxRate?: number }).taxRate
       : undefined;
-  const taxRate = input.taxRate ?? settingsTaxRate ?? 0;
+  const taxRate = settingsTaxRate ?? 0;
   const discount = input.discount ?? 0;
 
   const subtotal = orderItems.reduce(

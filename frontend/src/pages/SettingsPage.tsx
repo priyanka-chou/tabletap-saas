@@ -6,6 +6,7 @@ import {
 } from "react";
 import {
   Building,
+  KeyRound,
   Loader2,
   LogOut,
   Save,
@@ -25,7 +26,7 @@ import {
   toSettingsApiError,
   type RestaurantSettings,
 } from "../services/settingsApi";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 
 // ── Types ────────────────────────────────────────────────────────────────
 
@@ -42,12 +43,6 @@ type SettingsForm = {
   taxRate: string; // displayed as "18" for 18%
   allowPreOrder: boolean;
   requireTip: boolean;
-};
-
-type PasswordState = {
-  current: string;
-  next: string;
-  confirm: string;
 };
 
 // ── Page ──────────────────────────────────────────────────────────────────
@@ -76,14 +71,6 @@ const SettingsPage = () => {
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [settingsError, setSettingsError] = useState("");
-
-  const [password, setPassword] = useState<PasswordState>({
-    current: "",
-    next: "",
-    confirm: "",
-  });
-  const [passwordMessage, setPasswordMessage] = useState("");
-  const [passwordSaving] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
@@ -162,26 +149,6 @@ const SettingsPage = () => {
     } finally {
       setSettingsSaving(false);
     }
-  };
-
-  const savePassword = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-
-    if (password.next.length < 8) {
-      setPasswordMessage("New password must be at least 8 characters.");
-      return;
-    }
-    if (password.next !== password.confirm) {
-      setPasswordMessage("Passwords do not match.");
-      return;
-    }
-
-    // The reset-password flow requires the forgot-password OTP flow.
-    // For now, show a clear message.
-    setPasswordMessage(
-      "Use the Forgot Password flow to reset your password.",
-    );
-    window.setTimeout(() => setPasswordMessage(""), 4000);
   };
 
   const handleLogout = async () => {
@@ -437,91 +404,29 @@ const SettingsPage = () => {
           icon={UserRound}
         >
           <div className="space-y-5">
-            <form onSubmit={savePassword} className="space-y-4">
-              <div>
-                <label htmlFor="password-current" className={labelClass}>
-                  Current password
-                </label>
-                <input
-                  id="password-current"
-                  type="password"
-                  autoComplete="current-password"
-                  value={password.current}
-                  onChange={(event) =>
-                    setPassword((prev) => ({
-                      ...prev,
-                      current: event.target.value,
-                    }))
-                  }
-                  className={inputClass}
-                  placeholder="Enter current password"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="password-next" className={labelClass}>
-                    New password
-                  </label>
-                  <input
-                    id="password-next"
-                    type="password"
-                    autoComplete="new-password"
-                    value={password.next}
-                    onChange={(event) =>
-                      setPassword((prev) => ({
-                        ...prev,
-                        next: event.target.value,
-                      }))
-                    }
-                    className={inputClass}
-                    placeholder="Minimum 8 characters"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="password-confirm" className={labelClass}>
-                    Confirm new password
-                  </label>
-                  <input
-                    id="password-confirm"
-                    type="password"
-                    autoComplete="new-password"
-                    value={password.confirm}
-                    onChange={(event) =>
-                      setPassword((prev) => ({
-                        ...prev,
-                        confirm: event.target.value,
-                      }))
-                    }
-                    className={inputClass}
-                    placeholder="Re-enter new password"
-                  />
-                </div>
-              </div>
-
-              {passwordMessage && (
-                <p
-                  role="alert"
-                  className={`text-sm font-medium ${
-                    passwordMessage.includes("Saved") ||
-                    passwordMessage.includes("updated")
-                      ? "text-emerald-600"
-                      : "text-red-600"
-                  }`}
-                >
-                  {passwordMessage}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={passwordSaving}
-                className="inline-flex items-center gap-2 rounded-xl border border-orange-200 bg-white px-5 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-orange-50 disabled:opacity-50"
+            {/*
+              Password changes are handled via the Forgot Password OTP flow
+              (POST /api/auth/forgot-password → /api/auth/verify-reset-otp →
+              /api/auth/reset-password). There is no direct "change password"
+              endpoint, so link users to that flow instead of showing a
+              fake form that does nothing.
+            */}
+            <div className="rounded-xl border border-orange-100 bg-orange-50/50 p-4">
+              <p className="text-sm font-semibold text-slate-700">
+                Change password
+              </p>
+              <p className="mt-1 text-sm text-slate-500">
+                Password changes use the secure Forgot Password flow. Click
+                below to start.
+              </p>
+              <Link
+                to="/forgot-password"
+                className="mt-3 inline-flex items-center gap-2 rounded-xl border border-orange-200 bg-white px-5 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-orange-50"
               >
-                Change Password
-              </button>
-            </form>
+                <KeyRound className="h-4 w-4 text-orange-500" />
+                Reset Password
+              </Link>
+            </div>
 
             <div className="border-t border-orange-50 pt-5">
               <button

@@ -12,15 +12,20 @@ import type {
  * Dashboard service — aggregated "at-a-glance" numbers for the owner.
  *
  * A single endpoint returns:
- *   - today's total revenue (sum of totals on orders placed today,
- *     excluding cancelled orders)
- *   - total orders today
- *   - pending orders (status in {New, Preparing, Ready, Served})
+ *   - total orders today (orders *placed* today, excluding cancelled)
+ *   - pending orders (currently open: status in {New, Preparing, Ready,
+ *     Served} — counts in-flight work, not just today)
  *   - completed orders today (status = Completed, completedAt today)
+ *   - today's sales (sum of totals on orders *completed* today, i.e.
+ *     realized revenue — pending orders are not counted as revenue)
  *   - the 5 most recent orders (with items)
  *   - the top 5 menu items by quantity sold across all time
  *
- * All queries are scoped to the caller's restaurant.
+ * All queries are scoped to the caller's restaurant and read straight from
+ * the database — there is no mock / hardcoded data. The numbers are
+ * recomputed on every request, so flipping an order to COMPLETED (which
+ * sets completedAt) immediately moves it from the pending bucket into
+ * completed + today's sales.
  */
 
 export interface DashboardData {
@@ -44,10 +49,24 @@ export interface DashboardData {
   }>;
 }
 
+// Start of "today" in the *server's local* timezone, matching how the
+// rest of the app stamps time. Order.placedAt and order.completedAt are
+// written as `new Date()` (i.e. "now" in the server's local wall-clock), so
+// the day boundary must use the same local clock — otherwise a deployment
+// in a non-UTC timezone would disagree about which orders are "today"
+// (e.g. an IST server at 00:30 local would write a completedAt instant that
+// is still on the previous UTC day). This keeps Total Orders / Completed /
+// Sales consistent with each other and with the user's wall-clock "today".
 const TODAY_START = (): Date => {
   const now = new Date();
   return new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    0,
+    0,
+    0,
+    0,
   );
 };
 
@@ -56,23 +75,34 @@ const PENDING_STATUSES: string[] = ["New", "Preparing", "Ready", "Served"];
 export async function getDashboard(restaurantId: string): Promise<DashboardData> {
   const todayStart = TODAY_START();
 
-  // Today's non-cancelled orders (revenue + total count).
-  const todayOrders = await prisma.order.findMany({
+  // Total orders placed today (excluding cancelled) — "how many orders came
+  // in today". Driven purely by placedAt, so an order still in the pipeline
+  // is counted here as a new arrival.
+  const totalOrdersToday = await prisma.order.count({
     where: {
       restaurantId,
       placedAt: { gte: todayStart },
       status: { not: "Cancelled" },
     },
-    select: { total: true, status: true, number: true },
   });
 
-  const totalRevenue = todayOrders.reduce((sum, o) => sum + o.total, 0);
-  const totalOrdersToday = todayOrders.length;
-  const completedOrdersToday = todayOrders.filter(
-    (o) => o.status === "Completed",
-  ).length;
+  // Completed today: orders that reached COMPLETED with completedAt on or
+  // after the start of today. This is the authoritative "completed today"
+  // count and the only bucket that contributes to revenue, so realized sales
+  // never include in-flight / pending orders.
+  const completedToday = await prisma.order.findMany({
+    where: {
+      restaurantId,
+      status: "Completed",
+      completedAt: { gte: todayStart },
+    },
+    select: { total: true },
+  });
+  const completedOrdersToday = completedToday.length;
+  const totalRevenue = completedToday.reduce((sum, o) => sum + o.total, 0);
 
-  // Pending orders: currently open across all time (not just today).
+  // Pending orders: currently open across all time (not just today) — how
+  // much work is still in the kitchen right now.
   const pendingOrders = await prisma.order.count({
     where: {
       restaurantId,

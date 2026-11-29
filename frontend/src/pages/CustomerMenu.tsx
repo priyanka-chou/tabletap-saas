@@ -147,13 +147,15 @@ const CustomerMenu = () => {
     (sum, item) => sum + item.price * item.quantity,
     0,
   );
-  // Use the restaurant's configured tax rate, default to 5%.
+  // Use the restaurant's configured tax rate (same source the backend uses
+  // for the actual charge). Falls back to 0 when no settings are configured,
+  // matching the backend's behaviour.
   const taxRate =
     restaurant?.settings &&
     typeof restaurant.settings === "object" &&
     "taxRate" in (restaurant.settings as Record<string, unknown>)
-      ? ((restaurant.settings as { taxRate?: number }).taxRate ?? 0.05)
-      : 0.05;
+      ? ((restaurant.settings as { taxRate?: number }).taxRate ?? 0)
+      : 0;
   const tax = Math.round(subtotal * taxRate);
   const total = subtotal + tax;
 
@@ -168,7 +170,6 @@ const CustomerMenu = () => {
           menuItemId: item.id,
           quantity: item.quantity,
         })),
-        taxRate,
       });
       setOrderPlaced(true);
       clearCart();

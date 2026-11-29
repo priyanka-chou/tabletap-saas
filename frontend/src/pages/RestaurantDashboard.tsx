@@ -51,7 +51,7 @@ const Dashboard = () => {
         </div>
       ) : loading ? null : (
         <>
-          <StatsCards onRetry={fetchDashboard} />
+          <StatsCards today={data?.today ?? null} />
 
           <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
             <RecentOrders orders={data?.recentOrders ?? []} />

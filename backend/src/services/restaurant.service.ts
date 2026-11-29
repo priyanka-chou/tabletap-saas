@@ -157,7 +157,7 @@ export async function getMySubscription(userId: string): Promise<SubscriptionVie
     throw new AppError("No subscription found", 404);
   }
 
-  const plan = await restaurantRepository.findPlanByKey(sub.planId as PlanKey);
+  const plan = await restaurantRepository.findPlanById(sub.planId);
   if (!plan) {
     throw new AppError("Plan not found", 404);
   }

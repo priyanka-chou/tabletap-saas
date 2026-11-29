@@ -1,4 +1,5 @@
 import { ArrowRight, ConciergeBell } from "lucide-react";
+import { Link } from "react-router-dom";
 
 const CTABanner = () => (
   <section className="mx-auto max-w-7xl px-6 py-8">
@@ -12,12 +13,12 @@ const CTABanner = () => (
         </p>
       </div>
 
-      <a
-        href="#"
+      <Link
+        to="/signup"
         className="relative z-10 inline-flex items-center gap-2 rounded-full bg-orange-500 px-7 py-3.5 font-semibold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600"
       >
         Get Started <ArrowRight className="h-4 w-4" />
-      </a>
+      </Link>
 
       <ConciergeBell
         className="pointer-events-none absolute -bottom-6 right-4 hidden h-32 w-32 text-orange-300/70 md:block"
