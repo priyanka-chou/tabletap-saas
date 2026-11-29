@@ -2,31 +2,38 @@ import { ClipboardList } from "lucide-react";
 import DashboardPanel from "./DashboardPanel";
 import type { DashboardRecentOrder } from "../../services/dashboardApi";
 
-type OrderStatus = "Preparing" | "Ready" | "Served";
+type OrderStatus = "New" | "Preparing" | "Ready" | "Served" | "Completed" | "Cancelled";
 
 const statusStyles: Record<OrderStatus, string> = {
+  New: "bg-sky-50 text-sky-700",
   Preparing: "bg-amber-50 text-amber-700",
   Ready: "bg-orange-50 text-orange-700",
-  Served: "bg-emerald-50 text-emerald-700",
+  Served: "bg-teal-50 text-teal-700",
+  Completed: "bg-emerald-50 text-emerald-700",
+  Cancelled: "bg-red-50 text-red-700",
 };
 
 interface RecentOrdersProps {
   orders: DashboardRecentOrder[];
 }
 
-/** Map the backend's wider status set to the UI's 3-state badge. */
+/**
+ * The backend sends the full status string ("New" | "Preparing" | "Ready" |
+ * "Served" | "Completed" | "Cancelled"). The UI shows the real status label
+ * so a completed order reads as Completed — not as still in-flight. Any
+ * unknown value falls back to a neutral "New" badge rather than guessing.
+ */
 function toUiStatus(status: string): OrderStatus {
   switch (status) {
     case "New":
     case "Preparing":
-      return "Preparing";
     case "Ready":
-      return "Ready";
     case "Served":
     case "Completed":
-      return "Served";
+    case "Cancelled":
+      return status;
     default:
-      return "Preparing";
+      return "New";
   }
 }
 
