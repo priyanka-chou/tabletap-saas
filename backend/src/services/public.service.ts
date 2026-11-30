@@ -175,16 +175,45 @@ export async function createPublicOrder(
     throw new AppError("This table is not accepting new orders", 400);
   }
 
-  // Verify the menu items belong to this restaurant and fetch their
-  // names + prices (so the order snapshots the price at the time of the
-  // order, not the menu's current price).
+  // Verify the menu items belong to this restaurant AND are currently
+  // available. We fetch only available items so a disabled item is rejected
+  // even if the customer loaded the menu before it was turned off. Prices
+  // are read from the database so the client cannot override them.
   const itemsToCreate = await prisma.menuItem.findMany({
     where: {
       id: { in: input.items.map((i) => i.menuItemId) },
       restaurantId: restaurant.id,
+      available: true,
     },
   });
   const menuItemMap = new Map(itemsToCreate.map((i) => [i.id, i]));
+
+  // Detect any requested item that is missing, owned by another restaurant,
+  // or no longer available, and reject the whole order in that case. We do a
+  // single look-up of the requested ids (regardless of availability) to tell
+  // the two failure modes apart precisely.
+  const requestedItemIds = Array.from(
+    new Set(input.items.map((i) => i.menuItemId)),
+  );
+  const missingIds = requestedItemIds.filter((id) => !menuItemMap.has(id));
+  if (missingIds.length > 0) {
+    const ownedButUnavailable = await prisma.menuItem.findMany({
+      where: { id: { in: missingIds }, restaurantId: restaurant.id },
+      select: { id: true, available: true },
+    });
+    if (ownedButUnavailable.length > 0) {
+      // The item belongs to this restaurant but is no longer available.
+      throw new AppError(
+        "One or more selected items is no longer available",
+        400,
+      );
+    }
+    // Otherwise the id belongs to a different restaurant (or does not exist).
+    throw new AppError(
+      `Menu item ${missingIds[0]} not found`,
+      404,
+    );
+  }
 
   const orderItems: Array<{
     menuItemId: string;
@@ -194,6 +223,8 @@ export async function createPublicOrder(
   }> = [];
   for (const item of input.items) {
     const menu = menuItemMap.get(item.menuItemId);
+    // Guaranteed non-null: the loop above already rejected any requested id
+    // that is not an available item of this restaurant.
     if (!menu) {
       throw new AppError(`Menu item ${item.menuItemId} not found`, 404);
     }

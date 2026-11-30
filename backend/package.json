@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "test": "node --test test/public-order.test.mjs",
+    "test:public-order": "node --test test/public-order.test.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

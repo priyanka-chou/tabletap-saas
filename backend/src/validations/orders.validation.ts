@@ -19,6 +19,16 @@ export const ORDER_STATUSES = [
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
+/**
+ * Limits enforced on public (customer) order quantities.
+ *
+ * A per-item cap stops a single line from being absurdly large; a per-order
+ * total cap keeps the whole order reasonable. These are applied server-side
+ * so they cannot be bypassed by editing the request.
+ */
+export const PUBLIC_ORDER_MAX_QUANTITY_PER_ITEM = 20;
+export const PUBLIC_ORDER_MAX_TOTAL_QUANTITY = 100;
+
 /** The non-terminal statuses from which a forward transition is valid. */
 const FORWARD_CHAIN: OrderStatus[] = [
   "New",
@@ -203,4 +213,79 @@ export function assertValidTransition(from: OrderStatus, to: OrderStatus): void 
   if (toIdx < fromIdx) {
     throw new ValidationError("Cannot move an order backwards through the workflow");
   }
+}
+
+// ─── Public (customer) order items ────────────────────────────────────────
+
+/**
+ * A public order line as supplied by the customer. Only the menu item id and
+ * a quantity are trusted from the client — name, price, and ownership are
+ * resolved from the database at order time.
+ */
+export interface PublicOrderItemInput {
+  menuItemId: string;
+  quantity: number;
+}
+
+/**
+ * Validate the `items` payload of a public (customer) order.
+ *
+ * Enforces, server-side:
+ *   - items is a non-empty array of objects
+ *   - each line has a non-empty string menuItemId
+ *   - quantity is an integer >= 1 and <= PUBLIC_ORDER_MAX_QUANTITY_PER_ITEM
+ *   - the total quantity across all lines is <= PUBLIC_ORDER_MAX_TOTAL_QUANTITY
+ *
+ * Throws a ValidationError (400) on any violation.
+ */
+export function validatePublicOrderItems(
+  rawItems: unknown,
+): PublicOrderItemInput[] {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    throw new ValidationError(
+      "items is required and must be a non-empty array",
+    );
+  }
+
+  const items: PublicOrderItemInput[] = rawItems.map((entry, index) => {
+    if (entry === null || typeof entry !== "object") {
+      throw new ValidationError(`items[${index}] must be an object`);
+    }
+    const item = entry as Record<string, unknown>;
+
+    const menuItemId = item.menuItemId;
+    if (typeof menuItemId !== "string" || menuItemId.trim() === "") {
+      throw new ValidationError(
+        `items[${index}].menuItemId is required and must be a non-empty string`,
+      );
+    }
+
+    const quantity = coerceNonNegativeInt(
+      item.quantity,
+      `items[${index}].quantity`,
+      true,
+    );
+    if (quantity < 1) {
+      throw new ValidationError(`items[${index}].quantity must be >= 1`);
+    }
+    if (quantity > PUBLIC_ORDER_MAX_QUANTITY_PER_ITEM) {
+      throw new ValidationError(
+        `items[${index}].quantity must be at most ${PUBLIC_ORDER_MAX_QUANTITY_PER_ITEM}`,
+      );
+    }
+
+    return { menuItemId: menuItemId.trim(), quantity };
+  });
+
+  const totalQuantity = items.reduce(
+    (sum, item) => sum + item.quantity,
+    0,
+  );
+  if (totalQuantity > PUBLIC_ORDER_MAX_TOTAL_QUANTITY) {
+    throw new ValidationError(
+      `Total order quantity must be at most ${PUBLIC_ORDER_MAX_TOTAL_QUANTITY}`,
+    );
+  }
+
+  return items;
 }

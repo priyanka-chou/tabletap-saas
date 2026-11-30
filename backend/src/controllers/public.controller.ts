@@ -5,6 +5,7 @@ import {
   getPublicMenuByQrToken,
   createPublicOrder,
 } from "../services/public.service.js";
+import { validatePublicOrderItems } from "../validations/orders.validation.js";
 import { AppError } from "../error/AppError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { successResponse } from "../utils/apiResponse.js";
@@ -68,22 +69,9 @@ export const createPublicOrderByQrHandler = asyncHandler(
       discount?: unknown;
     };
 
-    if (!Array.isArray(raw.items) || raw.items.length === 0) {
-      throw new AppError("items is required and must be a non-empty array", 400);
-    }
-    const items = (raw.items as Array<Record<string, unknown>>).map((item, i) => {
-      if (
-        typeof item.menuItemId !== "string" ||
-        typeof item.quantity !== "number" ||
-        item.quantity < 1
-      ) {
-        throw new AppError(
-          `items[${i}] must have a menuItemId (string) and quantity (number >= 1)`,
-          400,
-        );
-      }
-      return { menuItemId: item.menuItemId, quantity: item.quantity };
-    });
+    // Validate items via the shared public-order validator (enforces
+    // integer >= 1, per-item cap, and total cap). Throws 400 on violation.
+    const items = validatePublicOrderItems(raw.items);
 
     const data = await createPublicOrder(qrToken.trim(), {
       items,

@@ -62,6 +62,28 @@ app.use("/api/orders", ordersRouter);
 app.use("/api/staff", staffRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/dashboard", dashboardRouter);
+// Throttle public order placement per table (QR token) so rapid repeated
+// taps on "Place Order" cannot flood the endpoint with duplicate orders.
+// Keyed on the token so each table gets its own small budget; the read-only
+// menu fetches are left fast. When the limit is hit, respond with the
+// project's standard error envelope so the customer UI shows a clear
+// message instead of a raw 429. This must be registered before the public
+// router so it intercepts the order requests.
+app.use(
+  "/api/public/qr/:qrToken/orders",
+  rateLimit({
+    windowMs: 60 * 1000, // 1 minute
+    limit: 5, // at most 5 order attempts per table per minute
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    keyGenerator: (req) =>
+      typeof req.params.qrToken === "string" ? req.params.qrToken : "anon",
+    message: {
+      success: false,
+      message: "Too many order attempts. Please try again shortly.",
+    },
+  }),
+);
 // Public (unauthenticated) customer-facing surface
 app.use("/api/public", publicRouter);
 
