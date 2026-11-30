@@ -15,6 +15,7 @@ import type {
   CreateOrderInput,
   UpdateOrderStatusInput,
 } from "../validations/orders.validation.js";
+import { emitOrderEvent } from "../socket.js";
 
 /**
  * Orders service — business rules for the Orders module.
@@ -194,5 +195,16 @@ export async function updateOrderStatus(
     );
   }
 
-  return orderRepository.update(restaurantId, id, data);
+  const updated = await orderRepository.update(restaurantId, id, data);
+
+  // Notify the restaurant's screens of the status change — only after the
+  // update has been persisted. An invalid transition throws in
+  // assertValidTransition above, so this never emits for a rejected move.
+  // restaurantId is the verified, server-scoped owner (never client-supplied).
+  emitOrderEvent(restaurantId, "order:status", {
+    orderId: updated.id,
+    status: updated.status,
+  });
+
+  return updated;
 }

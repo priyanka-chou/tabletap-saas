@@ -11,6 +11,7 @@ import {
   type Order,
   type OrderStatus,
 } from "../services/ordersApi";
+import { getSocket } from "../services/socket";
 
 // ── Types ────────────────────────────────────────────────────────────────
 
@@ -64,6 +65,38 @@ const KitchenPage = () => {
   useEffect(() => {
     fetchOrders();
   }, [fetchOrders]);
+
+  // ── Real-time updates ─────────────────────────────────────────────────
+  // REST (fetchOrders) remains the source of truth on mount; the socket
+  // layer applies live deltas afterwards. The board groups by `status`,
+  // so a status event moves an order between columns automatically.
+  useEffect(() => {
+    const socket = getSocket();
+
+    const onNewOrder = (order: Order) => {
+      // Kitchen hides Cancelled orders; a fresh order is "New", so it
+      // belongs on the board. Guard against duplicates.
+      setOrders((prev) =>
+        prev.some((o) => o.id === order.id) ? prev : [order, ...prev],
+      );
+    };
+
+    const onStatus = (payload: { orderId: string; status: OrderStatus }) => {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === payload.orderId ? { ...o, status: payload.status } : o,
+        ),
+      );
+    };
+
+    socket.on("order:new", onNewOrder);
+    socket.on("order:status", onStatus);
+
+    return () => {
+      socket.off("order:new", onNewOrder);
+      socket.off("order:status", onStatus);
+    };
+  }, []);
 
   /**
    * Advance an order to the next status in the kitchen workflow.

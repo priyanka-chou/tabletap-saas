@@ -8,8 +8,9 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test": "node --test test/public-order.test.mjs",
-    "test:public-order": "node --test test/public-order.test.mjs"
+    "test": "node --test test/public-order.test.mjs test/order-events.test.mjs",
+    "test:public-order": "node --test test/public-order.test.mjs",
+    "test:order-events": "node --test test/order-events.test.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -39,6 +40,7 @@
     "@types/node": "^26.6.6",
     "@types/nodemailer": "^8.0.2",
     "prisma": "^7.10.1",
+    "socket.io-client": "^4.8.4",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }

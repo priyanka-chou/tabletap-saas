@@ -23,6 +23,7 @@ import {
 } from "../services/ordersApi";
 import { getTables, type Table } from "../services/tablesApi";
 import { getMenuItems, type MenuItem } from "../services/menuApi";
+import { getSocket } from "../services/socket";
 
 // ── Constants ─────────────────────────────────────────────────────────────
 
@@ -111,6 +112,39 @@ const OrdersPage = () => {
     getTables().then(setTables).catch(() => {});
     getMenuItems().then(setMenuItems).catch(() => {});
   }, [showNewOrder]);
+
+  // ── Real-time updates ─────────────────────────────────────────────────
+  // REST (fetchOrders) remains the source of truth on mount; the socket
+  // layer applies live deltas afterwards. Listeners are registered on
+  // mount and removed on unmount so navigation never accumulates handlers
+  // or spawns extra connections.
+  useEffect(() => {
+    const socket = getSocket();
+
+    const onNewOrder = (order: Order) => {
+      setOrders((prev) =>
+        // Skip if the order is already present (avoids duplicates when
+        // the user just created it locally or another tab already added it).
+        prev.some((o) => o.id === order.id) ? prev : [order, ...prev],
+      );
+    };
+
+    const onStatus = (payload: { orderId: string; status: OrderStatus }) => {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === payload.orderId ? { ...o, status: payload.status } : o,
+        ),
+      );
+    };
+
+    socket.on("order:new", onNewOrder);
+    socket.on("order:status", onStatus);
+
+    return () => {
+      socket.off("order:new", onNewOrder);
+      socket.off("order:status", onStatus);
+    };
+  }, []);
 
   const toggleDetail = (id: string) => {
     setExpandedOrder((prev) => (prev === id ? null : id));

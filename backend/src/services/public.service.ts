@@ -1,4 +1,5 @@
 import { prisma } from "../config/prisma.js";
+import { emitOrderEvent } from "../socket.js";
 import type {
   MenuItem,
   Order,
@@ -297,6 +298,13 @@ export async function createPublicOrder(
     where: { id: order.id },
     include: { items: true },
   });
+
+  // Notify the restaurant's kitchen/owner screens that a new order just
+  // landed. This runs only after the transaction commits, so a failed
+  // creation never emits. The restaurantId is the one resolved server-side
+  // from the QR token — never the customer-supplied value. The REST response
+  // below is unchanged; this is purely an additional real-time signal.
+  emitOrderEvent(restaurant.id, "order:new", orderWithItems);
 
   return { order: orderWithItems };
 }
