@@ -14,12 +14,13 @@ import {
   X,
 } from "lucide-react";
 import {
-  getOrders,
+  getOrdersPage,
   createOrder,
   toOrdersApiError,
   type Order,
   type OrderStatus,
   type CreateOrderInput,
+  type PaginatedOrders,
 } from "../services/ordersApi";
 import { getTables, type Table } from "../services/tablesApi";
 import { getMenuItems, type MenuItem } from "../services/menuApi";
@@ -81,6 +82,15 @@ const OrdersPage = () => {
   const [statusFilter, setStatusFilter] = useState<OrderStatus | "All">("All");
   const [expandedOrder, setExpandedOrder] = useState<string | null>(null);
 
+  // Pagination + date-range state. The backend paginates when `page`/
+  // `pageSize` are supplied; date filters narrow to a `placedAt` range.
+  const [page, setPage] = useState(1);
+  const [pageSize] = useState(20);
+  const [totalPages, setTotalPages] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
   // New order modal
   const [showNewOrder, setShowNewOrder] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
@@ -94,17 +104,30 @@ const OrdersPage = () => {
   const fetchOrders = useCallback(() => {
     setLoading(true);
     setPageError("");
-    getOrders({
+    getOrdersPage({
       status: statusFilter === "All" ? undefined : statusFilter,
+      page,
+      pageSize,
+      from: dateFrom || undefined,
+      to: dateTo || undefined,
     })
-      .then(setOrders)
+      .then((result: PaginatedOrders) => {
+        setOrders(result.orders);
+        setTotal(result.pagination.total);
+        setTotalPages(result.pagination.totalPages);
+      })
       .catch((err) => setPageError(toOrdersApiError(err).message))
       .finally(() => setLoading(false));
-  }, [statusFilter]);
+  }, [statusFilter, page, pageSize, dateFrom, dateTo]);
 
   useEffect(() => {
     fetchOrders();
   }, [fetchOrders]);
+
+  // Reset to page 1 whenever the status or date filter changes.
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, dateFrom, dateTo]);
 
   // Load tables + menu items for the new order modal.
   useEffect(() => {
@@ -122,6 +145,10 @@ const OrdersPage = () => {
     const socket = getSocket();
 
     const onNewOrder = (order: Order) => {
+      // Only prepend on page 1 so a new order doesn't appear while the user
+      // is browsing an earlier page. (It will show when they navigate
+      // back to page 1.)
+      if (page !== 1) return;
       setOrders((prev) =>
         // Skip if the order is already present (avoids duplicates when
         // the user just created it locally or another tab already added it).
@@ -144,7 +171,7 @@ const OrdersPage = () => {
       socket.off("order:new", onNewOrder);
       socket.off("order:status", onStatus);
     };
-  }, []);
+  }, [page]);
 
   const toggleDetail = (id: string) => {
     setExpandedOrder((prev) => (prev === id ? null : id));
@@ -193,12 +220,13 @@ const OrdersPage = () => {
         tableId: selectedTable || null,
         items: newItems,
       };
-      const created = await createOrder(payload);
-      setOrders((prev) => [created, ...prev]);
+      await createOrder(payload);
       setShowNewOrder(false);
       setNewItems([]);
       setSelectedTable("");
-      // Refresh in case the filter is active and the new order doesn't match.
+      // A new order lands at the top, so jump to page 1 and refetch so the
+      // total count + new order both reflect it.
+      setPage(1);
       fetchOrders();
     } catch (err) {
       setOrderError(toOrdersApiError(err).message);
@@ -276,6 +304,43 @@ const OrdersPage = () => {
             {status}
           </button>
         ))}
+      </div>
+
+      {/* Date range filter */}
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
+          <span className="text-xs font-medium text-slate-500">From</span>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            className="rounded-lg border border-orange-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
+          />
+        </label>
+        <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
+          <span className="text-xs font-medium text-slate-500">To</span>
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            className="rounded-lg border border-orange-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
+          />
+        </label>
+        {(dateFrom || dateTo) && (
+          <button
+            type="button"
+            onClick={() => {
+              setDateFrom("");
+              setDateTo("");
+            }}
+            className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 transition hover:bg-orange-50"
+          >
+            Clear dates
+          </button>
+        )}
+        <span className="ml-auto text-xs font-medium text-slate-500">
+          {total} order{total === 1 ? "" : "s"}
+        </span>
       </div>
 
       {/* Orders list */}
@@ -371,6 +436,31 @@ const OrdersPage = () => {
           })
         )}
       </div>
+
+      {/* Pagination */}
+      {totalPages > 1 && (
+        <div className="mt-6 flex items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={page <= 1 || loading}
+            className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-orange-50 disabled:opacity-40"
+          >
+            Previous
+          </button>
+          <span className="text-xs font-semibold text-slate-600">
+            Page {page} of {totalPages}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            disabled={page >= totalPages || loading}
+            className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-orange-50 disabled:opacity-40"
+          >
+            Next
+          </button>
+        </div>
+      )}
 
       {/* New Order modal */}
       {showNewOrder && (

@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 
 import {
   getOrders,
+  getOrdersPage,
   getOrder,
   createOrder,
   updateOrderStatus,
@@ -37,15 +38,76 @@ function extractRouteId(raw: string | string[]): string {
 }
 
 // ─── GET /api/orders ─────────────────────────────────────────────────────
-// Query params: status (optional), limit (optional).
+// Query params:
+//   status   (optional)  — filter by a single order status
+//   limit    (optional)  — cap the result set (non-paginated list)
+//   page     (optional)  — 1-based page number (paginated mode)
+//   pageSize (optional)  — items per page (paginated mode)
+//   from/to  (optional)  — ISO date filter on placedAt
+//
+// Shape:
+//   - Without `page`/`pageSize`: `data` is a bare `Order[]` (unchanged,
+//     so existing consumers like KitchenPage keep working).
+//   - With `page` or `pageSize`: `data` is
+//     `{ orders: Order[], pagination: { page, pageSize, total, totalPages } }`.
+//
+// A `from`/`to` filter applies to both shapes.
+
+function parseOptionalDate(raw: string | undefined, field: string): Date | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) {
+    throw new AppError(`${field} must be a valid ISO date`, 400);
+  }
+  return d;
+}
+
+function parsePositiveInt(raw: string | undefined, field: string): number | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new AppError(`${field} must be a positive integer`, 400);
+  }
+  return n;
+}
 
 export const getOrdersHandler = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
     const restaurantId = await getRestaurantIdFromRequest(req);
     const query = req.query as Record<string, string | undefined>;
+
+    const status = query.status;
+    const from = parseOptionalDate(query.from, "from");
+    const to = parseOptionalDate(query.to, "to");
+
+    // Paginated mode when either page or pageSize is supplied.
+    const page = parsePositiveInt(query.page, "page");
+    const pageSize = parsePositiveInt(query.pageSize, "pageSize");
+    const wantsPagination = page !== undefined || pageSize !== undefined;
+
+    if (wantsPagination) {
+      const result = await getOrdersPage(restaurantId, {
+        status,
+        page: page ?? 1,
+        pageSize: pageSize ?? 20,
+        from,
+        to,
+      });
+      successResponse(
+        res,
+        200,
+        "Orders fetched successfully",
+        { orders: result.orders, pagination: result.pagination },
+      );
+      return;
+    }
+
+    // Non-paginated list (existing behavior, now also supports date filters).
     const orders = await getOrders(restaurantId, {
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
+      status,
+      limit: parsePositiveInt(query.limit, "limit"),
+      from,
+      to,
     });
     successResponse(res, 200, "Orders fetched successfully", orders);
   },

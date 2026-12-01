@@ -30,14 +30,59 @@ import { emitOrderEvent } from "../socket.js";
 // ─── Read ─────────────────────────────────────────────────────────────────
 
 /**
- * List orders for a restaurant, newest first. Optionally filter by status
- * and/or cap the result set.
+ * List orders for a restaurant, newest first. Optionally filter by status,
+ * cap the result set, and/or constrain by a `placedAt` date range.
  */
 export async function getOrders(
   restaurantId: string,
-  options?: { status?: string; limit?: number },
+  options?: {
+    status?: string;
+    limit?: number;
+    from?: Date;
+    to?: Date;
+  },
 ): Promise<Order[]> {
   return orderRepository.findManyByRestaurantId(restaurantId, options);
+}
+
+export interface GetOrdersPageOptions {
+  status?: string;
+  page?: number;
+  pageSize?: number;
+  from?: Date;
+  to?: Date;
+}
+
+export interface GetOrdersPageResult {
+  orders: Order[];
+  pagination: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+/**
+ * Fetch a single page of orders for a restaurant, newest first. Optionally
+ * filter by status and/or a date range on `placedAt`. Returns the page plus
+ * the total count so the caller can compute `totalPages`.
+ *
+ * Defaults: page=1, pageSize=20.
+ */
+export async function getOrdersPage(
+  restaurantId: string,
+  options: GetOrdersPageOptions = {},
+): Promise<GetOrdersPageResult> {
+  const page = options.page ?? 1;
+  const pageSize = options.pageSize ?? 20;
+  return orderRepository.findPageByRestaurantId(restaurantId, {
+    status: options.status,
+    page,
+    pageSize,
+    from: options.from,
+    to: options.to,
+  });
 }
 
 /**

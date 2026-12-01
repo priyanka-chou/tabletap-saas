@@ -16,6 +16,36 @@ export interface ReportsTopItem {
   revenue: number;
 }
 
+export interface ReportsItemSale {
+  name: string;
+  quantity: number;
+  revenue: number;
+}
+
+export interface ReportsDailySales {
+  date: string; // YYYY-MM-DD
+  revenue: number;
+  orders: number;
+}
+
+export interface ReportsWeeklySales {
+  weekStart: string; // YYYY-MM-DD (Monday)
+  revenue: number;
+  orders: number;
+}
+
+export interface ReportsMonthlySales {
+  month: string; // YYYY-MM
+  revenue: number;
+  orders: number;
+}
+
+export interface ReportsSales {
+  daily: ReportsDailySales[];
+  weekly: ReportsWeeklySales[];
+  monthly: ReportsMonthlySales[];
+}
+
 export interface ReportsTableUsage {
   tableId: string | null;
   tableNumber: number | null;
@@ -26,7 +56,9 @@ export interface ReportsTableUsage {
 export interface ReportsData {
   range: { from: string; to: string };
   summary: ReportsSummary;
+  sales: ReportsSales;
   topItems: ReportsTopItem[];
+  items: ReportsItemSale[];
   tableUsage: ReportsTableUsage[];
 }
 

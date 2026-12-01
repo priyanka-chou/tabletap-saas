@@ -22,7 +22,17 @@ export interface ReportsData {
     orders: number;
     avgOrderValue: number;
   };
+  sales: {
+    daily: Array<{ date: string; revenue: number; orders: number }>;
+    weekly: Array<{ weekStart: string; revenue: number; orders: number }>;
+    monthly: Array<{ month: string; revenue: number; orders: number }>;
+  };
   topItems: Array<{
+    name: string;
+    quantity: number;
+    revenue: number;
+  }>;
+  items: Array<{
     name: string;
     quantity: number;
     revenue: number;
@@ -65,6 +75,76 @@ export async function getReports(
   const totalOrders = orderCount;
   const avgOrderValue = totalOrders > 0 ? Math.round(revenue / totalOrders) : 0;
 
+  // Non-cancelled orders in range, used for all the grouped aggregations
+  // below. We fetch just the fields we need to keep the working set small.
+  const ordersInRange = await prisma.order.findMany({
+    where: {
+      restaurantId,
+      status: { not: "Cancelled" },
+      placedAt: { gte: from, lte: to },
+    },
+    select: {
+      total: true,
+      placedAt: true,
+      items: { select: { name: true, quantity: true, price: true } },
+    },
+  });
+
+  // ── Daily sales ─────────────────────────────────────────────────────
+  const dayMs = 24 * 60 * 60 * 1000;
+  const dailyMap = new Map<number, { revenue: number; orders: number }>();
+  for (const o of ordersInRange) {
+    const dayStart = startOfDay(o.placedAt);
+    const key = dayStart.getTime();
+    const entry = dailyMap.get(key) ?? { revenue: 0, orders: 0 };
+    entry.revenue += o.total;
+    entry.orders += 1;
+    dailyMap.set(key, entry);
+  }
+  const daily: ReportsData["sales"]["daily"] = [];
+  for (let t = startOfDay(from).getTime(); t <= to.getTime(); t += dayMs) {
+    const entry = dailyMap.get(t);
+    daily.push({
+      date: new Date(t).toISOString().slice(0, 10),
+      revenue: entry?.revenue ?? 0,
+      orders: entry?.orders ?? 0,
+    });
+  }
+
+  // ── Weekly sales (grouped by Monday of the week) ──────────────────
+  const weeklyMap = new Map<number, { revenue: number; orders: number }>();
+  for (const o of ordersInRange) {
+    const weekStart = startOfMonday(o.placedAt);
+    const entry = weeklyMap.get(weekStart.getTime()) ?? { revenue: 0, orders: 0 };
+    entry.revenue += o.total;
+    entry.orders += 1;
+    weeklyMap.set(weekStart.getTime(), entry);
+  }
+  const weekly: ReportsData["sales"]["weekly"] = [];
+  for (const [weekStart, entry] of weeklyMap) {
+    weekly.push({
+      weekStart: new Date(weekStart).toISOString().slice(0, 10),
+      revenue: entry.revenue,
+      orders: entry.orders,
+    });
+  }
+  weekly.sort((a, b) => a.weekStart.localeCompare(b.weekStart));
+
+  // ── Monthly sales (grouped by YYYY-MM) ─────────────────────────────
+  const monthlyMap = new Map<string, { revenue: number; orders: number }>();
+  for (const o of ordersInRange) {
+    const key = o.placedAt.toISOString().slice(0, 7);
+    const entry = monthlyMap.get(key) ?? { revenue: 0, orders: 0 };
+    entry.revenue += o.total;
+    entry.orders += 1;
+    monthlyMap.set(key, entry);
+  }
+  const monthly: ReportsData["sales"]["monthly"] = [];
+  for (const [month, entry] of monthlyMap) {
+    monthly.push({ month, revenue: entry.revenue, orders: entry.orders });
+  }
+  monthly.sort((a, b) => a.month.localeCompare(b.month));
+
   // Top 5 items by quantity in the range.
   const topItemRows = await prisma.orderItem.groupBy({
     by: ["name"],
@@ -78,6 +158,20 @@ export async function getReports(
     _sum: { quantity: true, price: true },
     orderBy: { _sum: { quantity: "desc" } },
     take: 5,
+  });
+
+  // ── Full item-wise sales (all items, not just top 5) ───────────────
+  const itemRows = await prisma.orderItem.groupBy({
+    by: ["name"],
+    where: {
+      order: {
+        restaurantId,
+        status: { not: "Cancelled" },
+        placedAt: { gte: from, lte: to },
+      },
+    },
+    _sum: { quantity: true, price: true },
+    orderBy: { _sum: { quantity: "desc" } },
   });
 
   // Per-table usage: count orders per table in the range.
@@ -128,11 +222,32 @@ export async function getReports(
       orders: totalOrders,
       avgOrderValue,
     },
+    sales: { daily, weekly, monthly },
     topItems: topItemRows.map((row) => ({
+      name: row.name,
+      quantity: row._sum.quantity ?? 0,
+      revenue: (row._sum.price ?? 0) * (row._sum.quantity ?? 0),
+    })),
+    items: itemRows.map((row) => ({
       name: row.name,
       quantity: row._sum.quantity ?? 0,
       revenue: (row._sum.price ?? 0) * (row._sum.quantity ?? 0),
     })),
     tableUsage,
   };
+}
+
+// ─── Date helpers (local wall-clock, consistent with dashboard) ───────
+
+/** Start-of-day (local time) for a given instant. */
+function startOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+}
+
+/** Monday 00:00 (local time) of the week containing the given instant. */
+function startOfMonday(d: Date): Date {
+  const day = startOfDay(d);
+  // JS getDay(): Sun=0, Mon=1, … Sat=6. Walk back to Monday.
+  const offset = day.getDay() === 0 ? 6 : day.getDay() - 1;
+  return new Date(day.getTime() - offset * 24 * 60 * 60 * 1000);
 }

@@ -54,6 +54,35 @@ export interface GetOrdersOptions {
   limit?: number;
 }
 
+/**
+ * Options for a paginated orders list. When `page` or `pageSize` is
+ * supplied the response is a `{ orders, pagination }` envelope rather
+ * than a bare array.
+ */
+export interface GetOrdersPageOptions {
+  status?: OrderStatus;
+  /** 1-based page number. Defaults to 1. */
+  page?: number;
+  /** Items per page. Defaults to 20. */
+  pageSize?: number;
+  /** Filter to orders placed on/after this date (YYYY-MM-DD or ISO). */
+  from?: string;
+  /** Filter to orders placed on/before this date (YYYY-MM-DD or ISO). */
+  to?: string;
+}
+
+export interface OrdersPagination {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface PaginatedOrders {
+  orders: Order[];
+  pagination: OrdersPagination;
+}
+
 interface SuccessEnvelope<T = unknown> {
   success: boolean;
   message: string;
@@ -86,6 +115,29 @@ export const getOrders = async (
   if (options?.status) params.status = options.status;
   if (options?.limit !== undefined) params.limit = String(options.limit);
   const response = await api.get<SuccessEnvelope<Order[]>>("/orders", {
+    params,
+  });
+  return response.data.data;
+};
+
+/**
+ * Fetch a single page of orders with pagination metadata. Use this when the
+ * UI shows "page 1 of N" style controls. Returns `{ orders, pagination }`.
+ *
+ * `from`/`to` (if provided) filter on `placedAt` and are also honored by the
+ * backend.
+ */
+export const getOrdersPage = async (
+  options: GetOrdersPageOptions = {},
+): Promise<PaginatedOrders> => {
+  const params: Record<string, string> = {};
+  if (options.status) params.status = options.status;
+  if (options.page !== undefined) params.page = String(options.page);
+  if (options.pageSize !== undefined)
+    params.pageSize = String(options.pageSize);
+  if (options.from) params.from = options.from;
+  if (options.to) params.to = options.to;
+  const response = await api.get<SuccessEnvelope<PaginatedOrders>>("/orders", {
     params,
   });
   return response.data.data;

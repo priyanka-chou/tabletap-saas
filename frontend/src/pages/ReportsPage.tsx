@@ -241,6 +241,108 @@ const ReportsPage = () => {
             </article>
           </div>
 
+          {/* Sales trends — daily / weekly / monthly (grouped within range) */}
+          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <DashboardPanel
+              title="Daily Sales"
+              subtitle={`Per day for ${range.toLowerCase()}`}
+              icon={TrendingUp}
+            >
+              {data.sales.daily.every((d) => d.orders === 0) ? (
+                <p className="py-4 text-center text-sm font-medium text-slate-400">
+                  No sales in this range.
+                </p>
+              ) : (
+                <ul className="max-h-64 space-y-2 overflow-y-auto">
+                  {data.sales.daily.map((d) => (
+                    <li key={d.date} className="flex items-center justify-between text-sm">
+                      <span className="font-medium text-slate-700">{d.date}</span>
+                      <span className="font-extrabold text-slate-900">{formatInr(d.revenue)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </DashboardPanel>
+
+            <DashboardPanel
+              title="Weekly Sales"
+              subtitle={`Per week for ${range.toLowerCase()}`}
+              icon={TrendingUp}
+            >
+              {data.sales.weekly.length === 0 ? (
+                <p className="py-4 text-center text-sm font-medium text-slate-400">
+                  No weekly data in this range.
+                </p>
+              ) : (
+                <ul className="max-h-64 space-y-2 overflow-y-auto">
+                  {data.sales.weekly.map((w) => (
+                    <li key={w.weekStart} className="flex items-center justify-between text-sm">
+                      <span className="font-medium text-slate-700">Wk of {w.weekStart}</span>
+                      <span className="font-extrabold text-slate-900">{formatInr(w.revenue)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </DashboardPanel>
+
+            <DashboardPanel
+              title="Monthly Sales"
+              subtitle={`Per month for ${range.toLowerCase()}`}
+              icon={TrendingUp}
+            >
+              {data.sales.monthly.length === 0 ? (
+                <p className="py-4 text-center text-sm font-medium text-slate-400">
+                  No monthly data in this range.
+                </p>
+              ) : (
+                <ul className="max-h-64 space-y-2 overflow-y-auto">
+                  {data.sales.monthly.map((m) => (
+                    <li key={m.month} className="flex items-center justify-between text-sm">
+                      <span className="font-medium text-slate-700">{m.month}</span>
+                      <span className="font-extrabold text-slate-900">{formatInr(m.revenue)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </DashboardPanel>
+          </div>
+
+          {/* Item-wise sales (all items, not just top 5) */}
+          <div className="mt-6">
+            <DashboardPanel
+              title="Item-wise Sales"
+              subtitle={`Every item sold in ${range.toLowerCase()}`}
+              icon={ShoppingBag}
+            >
+              {data.items.length === 0 ? (
+                <p className="py-4 text-center text-sm font-medium text-slate-400">
+                  No item sales in this range.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-orange-100 text-left text-xs font-semibold uppercase tracking-wider text-slate-400">
+                        <th className="py-2 pr-4">Item</th>
+                        <th className="py-2 pr-4 text-right">Qty</th>
+                        <th className="py-2 text-right">Revenue</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.items.map((item) => (
+                        <tr key={item.name} className="border-b border-orange-50 last:border-0">
+                          <td className="py-2 pr-4 font-semibold text-slate-900">{item.name}</td>
+                          <td className="py-2 pr-4 text-right font-medium text-slate-700">{item.quantity}</td>
+                          <td className="py-2 text-right font-extrabold text-slate-900">{formatInr(item.revenue)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </DashboardPanel>
+          </div>
+
           {/* Two-column section */}
           <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
             {/* Best selling items */}

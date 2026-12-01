@@ -38,11 +38,42 @@ export interface OrderItem {
   price: number;
 }
 
+export interface OrderListOptions {
+  status?: string;
+  limit?: number;
+  /** 1-based page number (used when page & pageSize are both provided). */
+  page?: number;
+  /** Page size (used when page & pageSize are both provided). */
+  pageSize?: number;
+  /** Filter to orders placed on or after this instant (inclusive). */
+  from?: Date;
+  /** Filter to orders placed on or before this instant (inclusive). */
+  to?: Date;
+}
+
+export interface PaginatedOrders {
+  orders: Order[];
+  pagination: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
 export interface OrderRepository {
   findManyByRestaurantId(
     restaurantId: string,
-    options?: { status?: string; limit?: number },
+    options?: OrderListOptions,
   ): Promise<Order[]>;
+  /**
+   * Find a single page of orders for a restaurant. Returns the page plus
+   * total count so the caller can compute totalPages.
+   */
+  findPageByRestaurantId(
+    restaurantId: string,
+    options: OrderListOptions & { page: number; pageSize: number },
+  ): Promise<PaginatedOrders>;
   findOrderWithItems(
     restaurantId: string,
     id: string,
@@ -60,19 +91,61 @@ export interface OrderRepository {
 }
 
 export class OrderRepositoryImpl implements OrderRepository {
+  /** Build the shared `where` clause from the options (status + date range). */
+  private buildWhere(
+    restaurantId: string,
+    options?: OrderListOptions,
+  ): Prisma.OrderWhereInput {
+    return {
+      restaurantId,
+      ...(options?.status ? { status: options.status } : {}),
+      ...(options?.from || options?.to
+        ? {
+            placedAt: {
+              ...(options?.from ? { gte: options.from } : {}),
+              ...(options?.to ? { lte: options.to } : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
   async findManyByRestaurantId(
     restaurantId: string,
-    options?: { status?: string; limit?: number },
+    options?: OrderListOptions,
   ): Promise<Order[]> {
     return prisma.order.findMany({
-      where: {
-        restaurantId,
-        ...(options?.status ? { status: options.status } : {}),
-      },
+      where: this.buildWhere(restaurantId, options),
       include: { items: true },
       orderBy: { placedAt: "desc" },
       take: options?.limit,
     });
+  }
+
+  async findPageByRestaurantId(
+    restaurantId: string,
+    options: OrderListOptions & { page: number; pageSize: number },
+  ): Promise<PaginatedOrders> {
+    const where = this.buildWhere(restaurantId, options);
+    const page = options.page;
+    const pageSize = options.pageSize;
+    const total = await prisma.order.count({ where });
+    const orders = await prisma.order.findMany({
+      where,
+      include: { items: true },
+      orderBy: { placedAt: "desc" },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    });
+    return {
+      orders,
+      pagination: {
+        page,
+        pageSize,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      },
+    };
   }
 
   async findOrderWithItems(
