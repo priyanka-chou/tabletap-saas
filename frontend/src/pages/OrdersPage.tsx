@@ -11,8 +11,10 @@ import {
   Loader2,
   Package,
   Plus,
+  Printer,
   X,
 } from "lucide-react";
+import type { MouseEvent } from "react";
 import {
   getOrdersPage,
   createOrder,
@@ -25,6 +27,16 @@ import {
 import { getTables, type Table } from "../services/tablesApi";
 import { getMenuItems, type MenuItem } from "../services/menuApi";
 import { getSocket } from "../services/socket";
+import OrderReceipt from "../components/Restaurant/OrderReceipt";
+import useAuthUser from "../hooks/useAuthUser";
+
+// Reusable print helpers shared with the receipt. The receipt is rendered
+// inside an element tagged `.no-print`; @media print rules (in index.css)
+// hide that wrapper plus all app chrome and show only the #print-receipt
+// node, so a single window.print() yields a clean, receipt-only page.
+
+// The restaurant name for the receipt header comes from the same
+// /auth/me source the app shell already uses — no extra data fetching.
 
 // ── Constants ─────────────────────────────────────────────────────────────
 
@@ -76,6 +88,7 @@ type NewOrderItem = {
 // ── Page ──────────────────────────────────────────────────────────────────
 
 const OrdersPage = () => {
+  const { user } = useAuthUser();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
@@ -175,6 +188,14 @@ const OrdersPage = () => {
 
   const toggleDetail = (id: string) => {
     setExpandedOrder((prev) => (prev === id ? null : id));
+  };
+
+  // Print the receipt for the order currently in the expanded-details view.
+  // We only call the native print dialog; the @media print rules decide what
+  // ends up on paper, so there is no separate print page or data fetch.
+  const handlePrintReceipt = (event: MouseEvent) => {
+    event.stopPropagation();
+    window.print();
   };
 
   const addNewItem = () => {
@@ -362,10 +383,20 @@ const OrdersPage = () => {
         ) : (
           orders.map((order) => {
             const isExpanded = expandedOrder === order.id;
+            // Tag the card so @media print can hide every card except the
+            // one being printed (the expanded one). The .order-printing
+            // class is applied only to the card whose details are open.
+            const orderCardClass = [
+              "order-card",
+              "rounded-2xl border border-orange-100 bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5",
+              isExpanded ? "order-printing" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
             return (
               <article
                 key={order.id}
-                className="rounded-2xl border border-orange-100 bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5"
+                className={orderCardClass}
               >
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                   <span className="text-sm font-extrabold text-slate-900">
@@ -410,10 +441,23 @@ const OrdersPage = () => {
                 </div>
 
                 {isExpanded && (
-                  <div className="mt-3 border-t border-orange-50 pt-3">
-                    <p className="text-xs font-semibold uppercase tracking-widest text-slate-400">
-                      Items
-                    </p>
+                  <div className="order-detail mt-3 border-t border-orange-50 pt-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold uppercase tracking-widest text-slate-400">
+                        Items
+                      </p>
+                      {/* Print action lives in the order-detail flow. The
+                          button is tagged .no-print so it never appears on
+                          the printed page (only the receipt does). */}
+                      <button
+                        type="button"
+                        onClick={handlePrintReceipt}
+                        className="no-print inline-flex items-center gap-1.5 rounded-lg border border-orange-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 transition hover:bg-orange-50"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Print Receipt
+                      </button>
+                    </div>
                     <ul className="mt-2 space-y-1.5">
                       {order.items.map((item) => (
                         <li
@@ -429,6 +473,17 @@ const OrdersPage = () => {
                         </li>
                       ))}
                     </ul>
+
+                    {/* The receipt is rendered only for the expanded order.
+                        @media print hides every other order card and the
+                        items list around the receipt, leaving ONLY this
+                        receipt on paper. */}
+                    <div className="mt-4">
+                      <OrderReceipt
+                        order={order}
+                        restaurantName={user?.restaurantName}
+                      />
+                    </div>
                   </div>
                 )}
               </article>

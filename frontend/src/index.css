@@ -8,3 +8,72 @@ body {
   background-color: #fffaf5;
   color: #0f172a;
 }
+
+/* ── Print receipt ─────────────────────────────────────────────────────
+   "Print Receipt" calls window.print() while exactly one order card is
+   expanded and its receipt is rendered. The strategy (all in @media print):
+
+   1. Hide ALL app chrome: the sidebar (<aside>), the header (<header>),
+      and every element tagged .no-print ("New Order" button, filters,
+      pagination, "Print Receipt" button, New Order modal, error banners).
+   2. Hide every order card that is NOT the one being printed. The
+      currently-printing card is marked with the .order-printing class,
+      so all of its siblings are hidden. The printing card stays visible
+      so its receipt descendant is reachable (a display:none ancestor
+      cannot be re-shown by a descendant).
+   3. Inside the printing card, hide the "items" detail block that surrounds
+      the receipt, and re-show the #print-receipt node itself. Because the
+      receipt lives *inside* the (visible) printing card, this works — the
+      card was not hidden, so the receipt can be shown.
+   4. Strip screen-only chrome (borders, shadows, max-width) so the paper
+      output reads like a plain receipt. */
+@media print {
+  /* Plain white paper background. */
+  body {
+    background: #ffffff !important;
+  }
+
+  /* Hide fixed / sticky chrome. */
+  aside,
+  header {
+    display: none !important;
+  }
+
+  /* Remove the sidebar gutter so the receipt starts flush left. */
+  main {
+    padding: 0 !important;
+  }
+
+  /* Hide every interactive / dashboard element that carries .no-print:
+     the "New Order" button, status + date filters, pagination controls,
+     the "Print Receipt" button, the New Order modal, error banners, etc. */
+  .no-print {
+    display: none !important;
+  }
+
+  /* Hide every order card EXCEPT the one being printed. */
+  .order-card:not(.order-printing) {
+    display: none !important;
+  }
+
+  /* Inside the printing card, hide the "items" detail block that sits
+     around the receipt (the block itself, not the receipt). */
+  .order-card.order-printing .order-detail {
+    display: none !important;
+  }
+
+  /* The printing card: strip screen chrome so it reads like paper. */
+  .order-card.order-printing {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+
+  /* The receipt: full-width, no shadow, no screen-only max-width. */
+  #print-receipt {
+    box-shadow: none !important;
+    margin: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+}
