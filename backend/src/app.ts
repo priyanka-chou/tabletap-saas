@@ -14,6 +14,7 @@ import staffRouter from "./routes/staff.routes.js";
 import reportsRouter from "./routes/reports.routes.js";
 import dashboardRouter from "./routes/dashboard.routes.js";
 import publicRouter from "./routes/public.routes.js";
+import adminRouter from "./routes/admin.routes.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
 
 const app = express();
@@ -62,6 +63,11 @@ app.use("/api/orders", ordersRouter);
 app.use("/api/staff", staffRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/dashboard", dashboardRouter);
+// Super-admin panel (restaurants + subscriptions + platform activity).
+// Requires the ADMIN_EMAIL env var to identify the operator; see
+// `middlewares/requireSuperAdmin.ts`. Without it, every admin endpoint
+// returns 503 so a misconfigured deployment cannot be operated.
+app.use("/api/admin", adminRouter);
 // Throttle public order placement per table (QR token) so rapid repeated
 // taps on "Place Order" cannot flood the endpoint with duplicate orders.
 // Keyed on the token so each table gets its own small budget; the read-only
@@ -81,6 +87,26 @@ app.use(
     message: {
       success: false,
       message: "Too many order attempts. Please try again shortly.",
+    },
+  }),
+);
+// Public (unauthenticated) customer-facing surface.
+//
+// Throttle the menu-fetch endpoints (a QR scan or a curious user with a
+// token should be able to load the menu a handful of times, not hammer
+// them at 100 req/s). The order-placement limiter (above) covers the
+// POST /orders endpoint; this one covers the GETs.
+app.use(
+  "/api/public",
+  rateLimit({
+    windowMs: 60 * 1000, // 1 minute
+    limit: 30, // 30 menu fetches per IP per minute — generous for real
+               // customers, still stops a script that loops through tokens
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    message: {
+      success: false,
+      message: "Too many requests. Please try again shortly.",
     },
   }),
 );

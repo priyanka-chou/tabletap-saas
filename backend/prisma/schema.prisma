@@ -74,12 +74,12 @@ model PendingUser {
 // latest row of a given email + type is considered valid. The code is stored
 // hashed (SHA-256 hex digest) — never in plain text.
 model OtpVerification {
-  id        String    @id @default(cuid())
+  id        String   @id @default(cuid())
   email     String
-  otpHash   String    @db.VarChar(64)
+  otpHash   String   @db.VarChar(64)
   type      OtpType
-  attempts  Int       @default(0)
-  createdAt DateTime  @default(now())
+  attempts  Int      @default(0)
+  createdAt DateTime @default(now())
   expiresAt DateTime
 
   @@index([email, type])
@@ -90,19 +90,26 @@ model OtpVerification {
 // One row per restaurant. Created alongside its owner when the REGISTRATION
 // OTP is verified.
 model Restaurant {
-  id        String   @id @default(cuid())
-  ownerId   String   @unique
-  name      String
-  slug      String   @unique
-  phone     String?
-  address   String?
-  logoUrl   String?
-  settings  Json?
+  id             String   @id @default(cuid())
+  ownerId        String   @unique
+  name           String
+  slug           String   @unique
+  phone          String?
+  address        String?
+  logoUrl        String?
+  settings       Json?
   operatingHours Json?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  /**
+   * Super-admin lifecycle state. Every restaurant starts "Active"; the
+   * admin panel can suspend it (blocking login / panel access) or
+   * re-enable it. The value is a plain string kept simple for now, matching
+   * the Staff.role convention in this schema.
+   */
+  status         String   @default("Active") // "Active" | "Suspended"
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
-  owner        User           @relation(fields: [ownerId], references: [id])
+  owner        User          @relation(fields: [ownerId], references: [id])
   subscription Subscription?
   menuItems    MenuItem[]
   tables       Table[]
@@ -143,21 +150,20 @@ model Subscription {
   @@map("subscriptions")
 }
 
-
 // One row per menu item, belonging to exactly one restaurant.
 model MenuItem {
-  id           String     @id @default(uuid())
+  id           String   @id @default(uuid())
   restaurantId String
   name         String
-  description  String     @default("")
+  description  String   @default("")
   category     String
   price        Int
-  imageUrl     String     @default("")
-  available    Boolean    @default(true)
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
+  imageUrl     String   @default("")
+  available    Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
 
   @@index([restaurantId])
   @@map("menu_items")
@@ -188,8 +194,8 @@ model Table {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
-  orders       Order[]
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  orders     Order[]
 
   @@unique([restaurantId, number])
   @@index([restaurantId])
@@ -207,12 +213,12 @@ model Staff {
   name         String
   email        String
   phone        String?
-  role         String   // "Manager" | "Waiter" | "Kitchen Staff" | "Cashier"
+  role         String // "Manager" | "Waiter" | "Kitchen Staff" | "Cashier"
   status       String   @default("Active") // "Active" | "Inactive"
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
 
   @@unique([restaurantId, email])
   @@index([restaurantId])
@@ -229,25 +235,39 @@ model Staff {
 //   New → Preparing → Ready → Served → Completed
 // Any non-terminal status can also be cancelled (Cancelled).
 // Terminal states: Completed, Cancelled.
+//
+// `orderKey` is a random, high-entropy token the client mints before
+// placing an order. It is sent on every attempt (including a retry after a
+// perceived failure or a double-tap on "Place Order"). The backend enforces
+// uniqueness on it: the second attempt for the same key resolves to the
+// already-created order instead of creating a duplicate. This is the
+// duplicate-order protection; a rate limiter alone cannot distinguish a
+// legitimate retry from a fresh order, but a unique key can.
 model Order {
-  id           String   @id @default(cuid())
-  restaurantId String
-  tableId      String?
-  number       Int
-  status       String   @default("New")
-  subtotal     Int      @default(0)
-  tax          Int      @default(0)
-  discount     Int      @default(0)
-  total        Int      @default(0)
+  id            String    @id @default(cuid())
+  restaurantId  String
+  tableId       String?
+  number        Int
+  status        String    @default("New")
+  subtotal      Int       @default(0)
+  tax           Int       @default(0)
+  discount      Int       @default(0)
+  total         Int       @default(0)
   paymentMethod String?
   paymentStatus String?
-  notes        String?
-  placedAt     DateTime @default(now())
-  completedAt  DateTime?
+  notes         String?
+  placedAt      DateTime  @default(now())
+  completedAt   DateTime?
+  /**
+   * Random client-minted idempotency token, 32 hex chars. Required on every
+   * order; unique across all restaurants. A second request carrying the same
+   * key returns the existing order instead of creating a new one.
+   */
+  orderKey      String    @unique
 
-  restaurant   Restaurant   @relation(fields: [restaurantId], references: [id])
-  table        Table?       @relation(fields: [tableId], references: [id])
-  items        OrderItem[]
+  restaurant Restaurant  @relation(fields: [restaurantId], references: [id])
+  table      Table?      @relation(fields: [tableId], references: [id], onDelete: SetNull)
+  items      OrderItem[]
 
   @@index([restaurantId, placedAt])
   @@index([restaurantId, status])
@@ -259,14 +279,14 @@ model Order {
 // are snapshotted at order time so historical orders are not affected by
 // later menu edits.
 model OrderItem {
-  id          String @id @default(cuid())
-  orderId     String
-  menuItemId  String?
-  name        String
-  quantity    Int
-  price       Int
+  id         String  @id @default(cuid())
+  orderId    String
+  menuItemId String?
+  name       String
+  quantity   Int
+  price      Int
 
-  order       Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
   @@index([orderId])
   @@map("order_items")

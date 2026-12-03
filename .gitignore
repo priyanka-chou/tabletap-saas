@@ -1,0 +1,32 @@
+# TableTap SaaS — repository root
+
+# Node / build artifacts
+node_modules/
+dist/
+build/
+*.log
+
+# Prisma generated client (committed via backend/.gitignore, but kept here too
+# in case the root repo is used without the backend sub-ignores).
+backend/src/generated/
+
+# Local environment files (secrets, DB URLs, API keys). The committed
+# templates live in `.env.example` next to each subproject.
+.env
+.env.local
+.env.*.local
+deployment/.env
+backend/.env
+frontend/.env
+
+# Uploaded media (menu images, logos). The backend creates this folder on
+# first boot and writes to it at runtime.
+backend/uploads/
+
+# Ad-hoc shell transcripts / editor state / scratch notes.
+tatus
+*.swp
+.DS_Store
+
+# TypeScript build info (Vite / tsc -b)
+*.tsbuildinfo

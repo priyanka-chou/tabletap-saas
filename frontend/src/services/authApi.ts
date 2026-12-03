@@ -170,6 +170,11 @@ export const getMe = async (): Promise<AuthUser> => {
  * The backend JWT strategy is stateless — there is no server-side session
  * to clear. This endpoint exists for API completeness. The frontend clears
  * the locally stored token regardless of the response.
+ *
+ * Also disconnects the shared Socket.IO connection (if any) so the
+ * restaurant room the owner was seated in is dropped server-side — a
+ * stale socket would keep receiving order events for a logged-out
+ * session.
  */
 export const logout = async (): Promise<void> => {
   try {
@@ -177,6 +182,12 @@ export const logout = async (): Promise<void> => {
   } finally {
     // Always clear the local token, even if the API call fails.
     clearToken();
+    // Drop the socket connection so the backend's room membership for
+    // this user is released. This is a fire-and-forget import so the
+    // logout flow does not stall on a slow socket disconnect.
+    import("../services/socket").then(({ disconnectSocket }) => {
+      disconnectSocket();
+    });
   }
 };
 

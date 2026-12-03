@@ -6,6 +6,7 @@ import {
 import { tableRepository } from "../repositories/tables.repository.js";
 import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import type { Order } from "../generated/prisma/client.js";
+import { prisma } from "../config/prisma.js";
 import { AppError } from "../error/AppError.js";
 import {
   assertValidTransition,
@@ -16,7 +17,6 @@ import type {
   UpdateOrderStatusInput,
 } from "../validations/orders.validation.js";
 import { emitOrderEvent } from "../socket.js";
-
 /**
  * Orders service — business rules for the Orders module.
  *
@@ -176,6 +176,7 @@ export async function createOrder(
     paymentMethod: input.paymentMethod,
     notes: input.notes,
     items: input.items as CreateOrderItem[],
+    orderKey: input.orderKey,
   };
 
   // Persist the order + items atomically (the repository wraps this in a
@@ -183,7 +184,40 @@ export async function createOrder(
   // the order row already exists at this point, so a failure here leaves a
   // valid order in the DB with a table that is not flipped — the table
   // state is the more "recoverable" side.
-  const order = await orderRepository.create(restaurantId, createData);
+  //
+  // Idempotency: when the supplied orderKey collides with an in-flight
+  // insert (two identical requests land at the same instant), Prisma
+  // surfaces a P2002 unique-constraint violation. Rather than propagating
+  // that as a 409 to the client (which the customer could misread as "your
+  // order failed"), resolve it by returning the already-created order —
+  // the second attempt is simply a no-op.
+  let order: Order;
+  try {
+    order = await orderRepository.create(restaurantId, createData);
+  } catch (err) {
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      (err as { code?: string }).code === "P2002"
+    ) {
+      const existing = await prisma.order.findFirst({
+        where: { orderKey: createData.orderKey },
+        include: { items: true },
+      });
+      if (existing) {
+        // A concurrent identical request already committed. Return it;
+        // the table's "Occupied" flip is a cosmetic side-effect that was
+        // already applied by the first request.
+        if (tableId) {
+          await tableRepository.update(restaurantId, tableId, {
+            status: "Occupied",
+          });
+        }
+        return existing;
+      }
+    }
+    throw err;
+  }
 
   if (tableId) {
     await tableRepository.update(restaurantId, tableId, { status: "Occupied" });
@@ -197,9 +231,16 @@ export async function createOrder(
 /**
  * Move an order to a new status in the kitchen workflow.
  *
- * Legal forward steps: New → Preparing → Ready → Served → Completed.
- * Cancellation: any non-terminal status → Cancelled.
- * Terminal statuses: Completed, Cancelled.
+ * Legal moves:
+ *   - New → Preparing (exactly one step forward at a time)
+ *   - Preparing → Ready → Served → Completed (same, one step at a time)
+ *   - Any non-terminal status → Cancelled
+ *   - No transitions out of Completed or Cancelled (terminal).
+ *
+ * Multi-step jumps (e.g. New → Completed, skipping Preparing/Ready/Served)
+ * are REJECTED with a 400: the operator must walk the order through each
+ * kitchen stage so the KDS board reflects real preparation work. This is
+ * the "invalid status transition" hardening the spec calls for.
  *
  * Side effects:
  * - When the order reaches a terminal state (Completed or Cancelled), the

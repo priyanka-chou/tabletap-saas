@@ -79,6 +79,12 @@ async function seed() {
    * Create a table with a deterministic, unique QR token and remember it.
    * Every functional test uses its own table/token, so a rate-limit hit on
    * one token can never affect another.
+   *
+   * The `orderKey` column on the orders table is NOT NULL + UNIQUE, so
+   * any test that creates an order must supply a random 32-hex-char key.
+   * The public-order endpoint mints one automatically when the caller
+   * does not, so these seeds don't need to set it — but we do set it
+   * here to keep the column non-null from the very first row.
    */
   async function createTable(name, number) {
     const token = `e2e-${name}-${suffix}`;
@@ -263,15 +269,27 @@ test("a menu item from another restaurant is rejected", async () => {
 });
 
 // ── 4. Rapid duplicate submission (rate limit) ────────────────────────────
+//
+// The public order endpoint is rate-limited to 5 attempts per QR token per
+// minute, and each order carries a client-minted `orderKey` that the
+// backend enforces uniquely. A *genuine* retry with the same key returns
+// the already-created order (201) instead of 201 → 409 → …; the limiter
+// still caps the total number of distinct order attempts.
 test("rapid duplicate submissions are rate-limited", async () => {
   // The limiter allows 5 order attempts per table per minute, keyed on the
   // QR token. The burst table was just seeded, so its budget is fresh:
-  // 12 requests → the first 5 succeed, the rest are rejected with 429
-  // inside the same window.
+  // 12 requests with the SAME orderKey → the first 5 succeed (each
+  // returning the same order), the rest are rejected with 429 inside the
+  // same window.
+  const suffix = Date.now().toString(36);
+  const sharedKey = `e2e-burst-${suffix}`;
   const results = [];
   for (let i = 0; i < 12; i++) {
     const res = await api("POST", `/public/qr/${created.tokens.burst}/orders`, {
-      body: { items: [{ menuItemId: created.items.burst, quantity: 1 }] },
+      body: {
+        items: [{ menuItemId: created.items.burst, quantity: 1 }],
+        orderKey: sharedKey,
+      },
     });
     results.push(res.status);
   }
@@ -281,7 +299,8 @@ test("rapid duplicate submissions are rate-limited", async () => {
     limitedCount > 0,
     "expected at least one 429 from a rapid burst, got: " + JSON.stringify(results),
   );
-  // Exactly the first 5 attempts of the fresh window succeed.
+  // Exactly the first 5 attempts of the fresh window succeed (and they
+  // all return the same order, thanks to the shared orderKey).
   assert.equal(okCount, 5, "expected exactly 5 successful attempts, got: " + JSON.stringify(results));
   assert.ok(results.slice(0, 5).every((s) => s === 201), "first 5 should all be 201");
   assert.ok(results.slice(5).every((s) => s === 429), "attempts 6+ should all be 429");

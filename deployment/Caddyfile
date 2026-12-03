@@ -1,0 +1,32 @@
+# Caddyfile for TableTap — Let's Encrypt TLS termination.
+#
+# This file is mounted into the `caddy` service in docker-compose.yml.
+# It terminates HTTPS for your domain and forwards to the frontend
+# container (nginx) on port 80.
+#
+# Replace `tabletap.example.com` with your domain. Caddy will
+# automatically request + renew a Let's Encrypt cert for it.
+#
+# Usage:
+#   1. Point your domain's A record at the host's public IP.
+#   2. Start Caddy: `docker compose --profile https up -d caddy`
+#   3. The app is reachable at https://tabletap.example.com
+
+tabletap.example.com {
+	# Forward to the frontend container (nginx on port 80 inside the
+	# compose network). The SPA + /api + /socket.io are all served by
+	# nginx, so Caddy just needs to terminate TLS and proxy to it.
+	reverse_proxy frontend:80
+
+	# Show a friendly error page for 404s (nginx's SPA fallback handles
+	# the in-app 404s; this is the "domain typo / path not in the SPA"
+	# case).
+	error 404 {
+		respond "Page not found." 404
+	}
+
+	# Log to stdout (Docker captures it; `docker compose logs caddy`).
+	log {
+		output stdout
+	}
+}

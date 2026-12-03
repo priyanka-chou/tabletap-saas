@@ -4,6 +4,7 @@ import { OtpType as OtpTypeEnum } from "../generated/prisma/client.js";
 import type { OtpType, User } from "../generated/prisma/client.js";
 import { prisma } from "../config/prisma.js";
 import { authRepository } from "../repositories/auth.repository.js";
+import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import {
   sendOtpEmail,
   sendPasswordResetOtpEmail,
@@ -367,6 +368,23 @@ export async function loginUser(input: LoginPayload): Promise<LoginResult> {
   const passwordMatches = await bcrypt.compare(password, user.password);
   if (!passwordMatches) {
     throw new AppError("Invalid email or password", 401);
+  }
+
+  // 2b. Suspended-restaurant gate. A super admin can suspend a restaurant
+  //     from the admin panel; suspended owners may not log in. The check
+  //     runs only when a restaurant exists for this user (a new account
+  //     mid-signup has none yet, so it skips cleanly).
+  const restaurant = await restaurantRepository.findRestaurantByOwnerId(user.id);
+  if (restaurant && restaurant.status !== "Active") {
+    // 403 (not 401): the credentials are correct, but the account has
+    // been suspended by the platform operator. The generic 401 message
+    // used above would mislead the user into thinking the password was
+    // wrong; a 403 with a clear "suspended" message tells them exactly
+    // what to do (contact the operator).
+    throw new AppError(
+      "Your account has been suspended by the administrator.",
+      403,
+    );
   }
 
   // 3. Sign the JWT — payload carries the claims needed downstream.

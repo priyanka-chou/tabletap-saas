@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -73,6 +74,17 @@ function groupItemsByCategory(
   }));
 }
 
+// ── Idempotency helper ───────────────────────────────────────────────────
+// Mint a 32-hex-char token (128 bits) from the browser's CSPRNG. The
+// backend treats it as an opaque unique string; the exact character set
+// doesn't matter, the DB enforces uniqueness. We use 16 random bytes →
+// 32 hex chars to keep the wire payload compact and unambiguous.
+function randomOrderKey(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 // ── Page ──────────────────────────────────────────────────────────────────
 
 const CustomerMenu = () => {
@@ -93,6 +105,12 @@ const CustomerMenu = () => {
   const [placingOrder, setPlacingOrder] = useState(false);
   const [orderPlaced, setOrderPlaced] = useState(false);
   const [orderError, setOrderError] = useState("");
+  // Idempotency token, minted once per logical order (on first tap of
+  // "Place Order"). Every retry / re-tap in the same session reuses it, so
+  // a perceived failure (timeout, network blip) followed by a manual retry
+  // never produces a duplicate order — the backend resolves to the
+  // already-created row instead of inserting a second one.
+  const orderKeyRef = useRef<string | null>(null);
 
   // The table number shown in the header/summary comes from the table the
   // backend resolved from the QR token.
@@ -181,16 +199,27 @@ const CustomerMenu = () => {
     setPlacingOrder(true);
     setOrderError("");
     try {
+      // Mint the idempotency key exactly once per logical order. Subsequent
+      // taps in the same session reuse it; a successful placement resets
+      // it so the next (new) order gets a fresh key.
+      if (!orderKeyRef.current) {
+        orderKeyRef.current = randomOrderKey();
+      }
       await createPublicOrderByQrToken(token, {
         items: cartItems.map((item) => ({
           menuItemId: item.id,
           quantity: item.quantity,
         })),
+        orderKey: orderKeyRef.current,
       });
       setOrderPlaced(true);
       clearCart();
+      orderKeyRef.current = null;
     } catch (err) {
       setOrderError(toPublicMenuApiError(err).message);
+      // Keep orderKeyRef on error so a retry reuses the same key — a
+      // perceived failure (408/500/timeout) followed by a manual tap must
+      // NOT create a second order.
     } finally {
       setPlacingOrder(false);
     }

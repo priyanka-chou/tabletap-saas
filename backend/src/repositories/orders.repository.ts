@@ -21,6 +21,15 @@ export interface CreateOrderData {
   paymentStatus?: string;
   notes?: string;
   items: CreateOrderItem[];
+  /**
+   * Random, high-entropy client-minted idempotency token (32 hex chars).
+   * Required on every create: a second request carrying the same key
+   * resolves to the already-created order instead of duplicating it.
+   * Uniqueness is enforced by the DB, so concurrent identical requests
+   * (e.g. a double-tap that lands while the first insert is still
+   * committing) are safe — only one wins, the other surfaces as P2002.
+   */
+  orderKey: string;
 }
 
 /** A single order-item line as supplied at create time (no id/orderId). */
@@ -165,6 +174,18 @@ export class OrderRepositoryImpl implements OrderRepository {
    * number and increments), so the repository only persists.
    */
   async create(restaurantId: string, data: CreateOrderData): Promise<Order> {
+    // Idempotent create: when a request carrying an already-used orderKey
+    // arrives (a retry / double-tap after a perceived failure), return the
+    // existing row instead of inserting a duplicate. A fresh unique key
+    // inserts normally; a concurrent insert of the same key surfaces as
+    // P2002 (handled by the global error middleware → 409), so the client
+    // can always retry.
+    const existing = await prisma.order.findFirst({
+      where: { orderKey: data.orderKey },
+      include: { items: true },
+    });
+    if (existing) return existing;
+
     return prisma.$transaction(async (tx) => {
       const order = await tx.order.create({
         data: {
@@ -179,6 +200,7 @@ export class OrderRepositoryImpl implements OrderRepository {
           paymentMethod: data.paymentMethod ?? null,
           paymentStatus: data.paymentStatus ?? null,
           notes: data.notes ?? null,
+          orderKey: data.orderKey,
         },
       });
 

@@ -42,6 +42,14 @@ function parseIsoDate(raw: unknown, field: string): Date | undefined {
  *
  * The range param, if present, must be one of REPORT_RANGES. "Custom"
  * requires both from and to to be provided.
+ *
+ * Day boundaries are computed in the server's *local* wall clock (not UTC)
+ * so they agree with `Order.placedAt` (stamped with `new Date()` — the
+ * server's local instant). On a deployment in a non-UTC timezone (e.g. an
+ * IST host at 00:30 local) a UTC-based "start of today" would disagree with
+ * the order's own day, silently mis-bucketing a just-placed order into
+ * yesterday. This keeps the reports' daily / weekly / monthly groupings
+ * consistent with the dashboard's "today" numbers.
  */
 export function validateReportsQuery(query: unknown): ReportsQuery {
   if (query === null || typeof query !== "object") {
@@ -51,7 +59,13 @@ export function validateReportsQuery(query: unknown): ReportsQuery {
 
   const now = new Date();
   const startOfToday = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    0,
+    0,
+    0,
+    0,
   );
   const endOfToday = new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000 - 1);
 

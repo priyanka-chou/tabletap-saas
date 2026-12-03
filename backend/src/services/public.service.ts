@@ -8,7 +8,7 @@ import type {
   Table,
 } from "../generated/prisma/client.js";
 import { AppError } from "../error/AppError.js";
-
+import { randomUUID } from "node:crypto";
 /**
  * Public menu service — unauthenticated, used by the customer-facing
  * /customer/menu surface. The restaurant is identified by slug so a
@@ -143,6 +143,18 @@ export interface PublicCreateOrderInput {
     quantity: number;
   }>;
   discount?: number;
+  /**
+   * Client-minted idempotency token (32 hex chars, e.g. from
+   * crypto.getRandomValues). When present, a repeated request with the
+   * same key returns the already-created order instead of duplicating it.
+   *
+   * Optional: the QR-token rate limiter (5 / minute) already prevents
+   * rapid-fire duplicates. The key just upgrades a *legitimate* retry
+   * (a "Place Order" tap that timed out on the wire) from "409" to
+   * "200 (same order as before)" so the customer is never confused about
+   * whether their order went through.
+   */
+  orderKey?: string;
 }
 
 export interface PublicCreateOrderResponse {
@@ -254,6 +266,21 @@ export async function createPublicOrder(
   const tax = Math.round(subtotal * taxRate);
   const total = Math.max(0, subtotal + tax - discount);
 
+  // Idempotency: when the client supplied an orderKey, look for an order
+  // that was already created under that key (e.g. the previous tap landed
+  // but the response was lost, so the customer tapped again). If one
+  // exists, return it instead of creating a second — a double-tap on
+  // "Place Order" never duplicates the order.
+  if (input.orderKey) {
+    const existing = await prisma.order.findFirst({
+      where: { orderKey: input.orderKey },
+      include: { items: true },
+    });
+    if (existing) {
+      return { order: existing };
+    }
+  }
+
   // Next order number (scoped to this restaurant).
   const maxNum = await prisma.order.aggregate({
     where: { restaurantId: restaurant.id },
@@ -262,36 +289,65 @@ export async function createPublicOrder(
   const number = (maxNum._max.number ?? 0) + 1;
 
   // Create the order + items in a transaction, and mark the table occupied.
-  const order = await prisma.$transaction(async (tx) => {
-    const created = await tx.order.create({
-      data: {
-        restaurantId: restaurant.id,
-        tableId: table.id,
-        number,
-        status: "New",
-        subtotal,
-        tax,
-        discount,
-        total,
-      },
-    });
-    if (orderItems.length > 0) {
-      await tx.orderItem.createMany({
-        data: orderItems.map((item) => ({
-          orderId: created.id,
-          menuItemId: item.menuItemId,
-          name: item.name,
-          quantity: item.quantity,
-          price: item.price,
-        })),
+  //
+  // Idempotency: when the client supplied an orderKey, the unique-index on
+  // `orders.orderKey` protects against a *concurrent* duplicate (two taps
+  // that land at the same instant). If Prisma surfaces a P2002, the first
+  // request already committed; we resolve to the existing row rather than
+  // propagating the error to the customer (a perceived-failure tap should
+  // not produce a confusing 409).
+  let createdOrder: Order;
+  try {
+    createdOrder = await prisma.$transaction(async (tx) => {
+      const created = await tx.order.create({
+        data: {
+          restaurantId: restaurant.id,
+          tableId: table.id,
+          number,
+          status: "New",
+          subtotal,
+          tax,
+          discount,
+          total,
+          orderKey: input.orderKey ?? randomUUID(),
+        },
       });
-    }
-    await tx.table.update({
-      where: { id: table.id },
-      data: { status: "Occupied" },
+      if (orderItems.length > 0) {
+        await tx.orderItem.createMany({
+          data: orderItems.map((item) => ({
+            orderId: created.id,
+            menuItemId: item.menuItemId,
+            name: item.name,
+            quantity: item.quantity,
+            price: item.price,
+          })),
+        });
+      }
+      await tx.table.update({
+        where: { id: table.id },
+        data: { status: "Occupied" },
+      });
+      return created;
     });
-    return created;
-  });
+  } catch (err) {
+    if (
+      input.orderKey &&
+      typeof err === "object" &&
+      err !== null &&
+      (err as { code?: string }).code === "P2002"
+    ) {
+      // A concurrent identical request committed first. Resolve to it.
+      const existing = await prisma.order.findFirst({
+        where: { orderKey: input.orderKey },
+        include: { items: true },
+      });
+      if (existing) {
+        return { order: existing };
+      }
+    }
+    throw err;
+  }
+  const order = createdOrder;
 
   // Re-fetch with items so the response is complete.
   const orderWithItems = await prisma.order.findUniqueOrThrow({

@@ -1,0 +1,124 @@
+# TableTap SaaS — production deployment
+#
+# Brings up the full stack (Postgres + backend + frontend) on a single host.
+# The frontend is served by nginx (reverse-proxying the backend API and the
+# Socket.IO WebSocket path), so a production deploy only needs:
+#
+#   1. A Postgres database (this compose file starts one; in production
+#      you can also point to an external RDS / Neon / Cloud SQL by editing
+#      the `db` service's DATABASE_URL and disabling the db service).
+#   2. The backend container, which serves the REST API + Socket.IO.
+#   3. The frontend container (nginx), which serves the built SPA + proxies
+#      /api + /socket.io to the backend.
+#
+# ── Quick start (single host) ─────────────────────────────────────────────
+#
+#   cd deployment
+#   cp .env.example .env
+#   # Edit .env: set JWT_SECRET, DATABASE_URL, BREVO_API_KEY, etc.
+#   docker compose up -d --build
+#
+# The app is reachable at http://localhost (frontend) and the API at
+# http://localhost/api/health (proxied through nginx).
+#
+# ── HTTPS (production) ────────────────────────────────────────────────────
+#
+# Use `docker compose --profile https up -d --build` to include the Caddy
+# sidecar (or your own reverse proxy). See DEPLOY.md for a full walkthrough
+# including Let's Encrypt TLS via Caddy.
+
+services:
+  # ── PostgreSQL ────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tabletap}
+      POSTGRES_USER: ${POSTGRES_USER:-tabletap}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tabletap} -d ${POSTGRES_DB:-tabletap}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - tabletap
+    # Bind only to the internal network in production; remove this to
+    # expose the DB on the host for local development.
+    # ports:
+    #   - "5432:5432"
+
+  # ── Backend ───────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ..
+      dockerfile: deployment/backend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: postgres://${POSTGRES_USER:-tabletap}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-tabletap}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (long random string)}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1d}
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      BREVO_FROM_EMAIL: ${BREVO_FROM_EMAIL:-}
+      BREVO_FROM_NAME: ${BREVO_FROM_NAME:-TableTap}
+      TRIAL_DAYS: ${TRIAL_DAYS:-14}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+    volumes:
+      # Persist uploaded menu images across container rebuilds.
+      - uploads:/app/uploads
+    networks:
+      - tabletap
+
+  # ── Frontend (nginx serving the built SPA + proxying the API) ───────
+  frontend:
+    build:
+      context: ..
+      dockerfile: deployment/frontend.Dockerfile
+      args:
+        # Vite bakes these into the JS bundle at build time. The defaults
+        # match the nginx proxy below so the browser talks to nginx and
+        # nginx forwards to the backend container.
+        VITE_API_URL: /api
+        VITE_SOCKET_URL: http://localhost:3001
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${WEB_PORT:-80}:80"
+    networks:
+      - tabletap
+
+  # ── Optional: Caddy for HTTPS (enable with --profile https) ─────────
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    profiles: ["https"]
+    depends_on:
+      - frontend
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - tabletap
+
+volumes:
+  pgdata:
+  uploads:
+  caddy_data:
+  caddy_config:
+
+networks:
+  tabletap:
+    driver: bridge

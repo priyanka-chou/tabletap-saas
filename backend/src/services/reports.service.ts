@@ -104,8 +104,11 @@ export async function getReports(
   const daily: ReportsData["sales"]["daily"] = [];
   for (let t = startOfDay(from).getTime(); t <= to.getTime(); t += dayMs) {
     const entry = dailyMap.get(t);
+    const d = new Date(t);
     daily.push({
-      date: new Date(t).toISOString().slice(0, 10),
+      date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate(),
+      ).padStart(2, "0")}`,
       revenue: entry?.revenue ?? 0,
       orders: entry?.orders ?? 0,
     });
@@ -122,18 +125,22 @@ export async function getReports(
   }
   const weekly: ReportsData["sales"]["weekly"] = [];
   for (const [weekStart, entry] of weeklyMap) {
+    const d = new Date(weekStart);
     weekly.push({
-      weekStart: new Date(weekStart).toISOString().slice(0, 10),
+      weekStart: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate(),
+      ).padStart(2, "0")}`,
       revenue: entry.revenue,
       orders: entry.orders,
     });
   }
   weekly.sort((a, b) => a.weekStart.localeCompare(b.weekStart));
 
-  // ── Monthly sales (grouped by YYYY-MM) ─────────────────────────────
+  // ── Monthly sales (grouped by YYYY-MM, local time) ─────────────────
   const monthlyMap = new Map<string, { revenue: number; orders: number }>();
   for (const o of ordersInRange) {
-    const key = o.placedAt.toISOString().slice(0, 7);
+    const d = o.placedAt;
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
     const entry = monthlyMap.get(key) ?? { revenue: 0, orders: 0 };
     entry.revenue += o.total;
     entry.orders += 1;

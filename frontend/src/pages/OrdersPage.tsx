@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type FormEvent,
 } from "react";
@@ -85,6 +86,16 @@ type NewOrderItem = {
   price: number;
 };
 
+// ── Idempotency helper ───────────────────────────────────────────────────
+// Mint a 32-hex-char token (128 bits) from the browser's CSPRNG. The
+// backend treats it as an opaque unique string; a retry / double-tap with
+// the same key resolves to the already-created order instead of duplicating.
+function randomOrderKey(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 // ── Page ──────────────────────────────────────────────────────────────────
 
 const OrdersPage = () => {
@@ -113,6 +124,11 @@ const OrdersPage = () => {
   const [tables, setTables] = useState<Table[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [selectedMenuItem, setSelectedMenuItem] = useState("");
+  // Idempotency token, minted once per logical order. Reused on retry /
+  // double-tap so the backend never creates a second row for the same
+  // logical "New Order". Reset to null on successful creation so the next
+  // modal-open gets a fresh key.
+  const orderKeyRef = useRef<string | null>(null);
 
   const fetchOrders = useCallback(() => {
     setLoading(true);
@@ -236,15 +252,23 @@ const OrdersPage = () => {
     }
     setSavingOrder(true);
     setOrderError("");
+    // Mint a fresh idempotency key only when this is a *new* logical order
+    // (the modal was just opened). A retry within the same modal session
+    // reuses the existing key so the backend never duplicates.
+    if (!orderKeyRef.current) {
+      orderKeyRef.current = randomOrderKey();
+    }
     try {
       const payload: CreateOrderInput = {
         tableId: selectedTable || null,
         items: newItems,
+        orderKey: orderKeyRef.current,
       };
       await createOrder(payload);
       setShowNewOrder(false);
       setNewItems([]);
       setSelectedTable("");
+      orderKeyRef.current = null;
       // A new order lands at the top, so jump to page 1 and refetch so the
       // total count + new order both reflect it.
       setPage(1);
@@ -274,6 +298,7 @@ const OrdersPage = () => {
             setNewItems([]);
             setSelectedTable("");
             setOrderError("");
+            orderKeyRef.current = null;
           }}
           className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600"
         >

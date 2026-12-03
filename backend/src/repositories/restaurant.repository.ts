@@ -66,6 +66,13 @@ export interface RestaurantRepository {
       endsAt?: Date | null;
     },
   ): Promise<Subscription>;
+
+  // Admin operations
+  updateRestaurantStatus(
+    id: string,
+    status: "Active" | "Suspended",
+  ): Promise<Restaurant>;
+  listRestaurants(): Promise<Restaurant[]>;
 }
 
 export class RestaurantRepositoryImpl implements RestaurantRepository {
@@ -131,6 +138,33 @@ export class RestaurantRepositoryImpl implements RestaurantRepository {
     return prisma.restaurant.update({
       where: { id },
       data,
+    });
+  }
+
+  /**
+   * Update the restaurant's lifecycle status ("Active" / "Suspended").
+   * Used exclusively by the super-admin panel; the owner flow never
+   * mutates its own status.
+   */
+  async updateRestaurantStatus(
+    id: string,
+    status: "Active" | "Suspended",
+  ): Promise<Restaurant> {
+    return prisma.restaurant.update({
+      where: { id },
+      data: { status },
+    });
+  }
+
+  // ─── Admin reads ───────────────────────────────────────────────────────
+  //
+  // These queries are used by the super-admin panel and intentionally skip
+  // the per-restaurant scoping the rest of this repository applies.
+
+  /** List every restaurant for the admin panel, newest first. */
+  async listRestaurants(): Promise<Restaurant[]> {
+    return prisma.restaurant.findMany({
+      orderBy: { createdAt: "desc" },
     });
   }
 

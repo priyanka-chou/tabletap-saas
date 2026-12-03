@@ -47,6 +47,17 @@ export interface CreateOrderInput {
   discount?: number;
   paymentMethod?: string;
   notes?: string;
+  /**
+   * Client-minted idempotency token (32 hex chars, e.g. from
+   * crypto.getRandomValues). Required by the backend on every POST /orders:
+   * a repeated request carrying the same key returns the already-created
+   * order instead of duplicating it (a double-tap on "Create Order" never
+   * produces two rows).
+   *
+   * Generate one token per logical order (mint before the first attempt,
+   * reuse it on every retry) — not per tap.
+   */
+  orderKey: string;
 }
 
 export interface GetOrdersOptions {

@@ -7,7 +7,6 @@ import type {
 } from "../generated/prisma/client.js";
 import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import { AppError } from "../error/AppError.js";
-
 // ─── Public types ──────────────────────────────────────────────────────────
 
 export interface UpdateRestaurantInput {
@@ -199,6 +198,11 @@ export async function getMySubscription(userId: string): Promise<SubscriptionVie
  *   message — the billing flow must go through a real gateway.
  * - In development the plan is switched directly (the subscription row is
  *   updated to the new plan with an ACTIVE status and a 30-day window).
+ *
+ * A restaurant whose stored status is EXPIRED or CANCELLED may still be
+ * "switched" to a new plan: the status is reset to ACTIVE (or TRIALING
+ * for FREE_TRIAL) and the start/end dates are refreshed. This is the MVP
+ * path for "an owner who let the trial lapse and now wants to upgrade".
  *
  * @throws AppError (501) in production.
  * @throws AppError (404) if the owner has no restaurant/subscription.

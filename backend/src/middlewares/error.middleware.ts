@@ -22,6 +22,13 @@ export class ValidationError extends Error {
  * - Known AppError instances: respond with their pre-defined HTTP status.
  * - Known ValidationError instances: respond 400.
  * - Prisma unique-constraint errors (P2002): map to a 409 response.
+ * - Prisma record-not-found errors (P2025): map to a 404 response.
+ *   Thrown by the repositories' `assertBelongsToRestaurant` guards when a
+ *   row is missing or belongs to another restaurant — the client sees a
+ *   clean 404, never a 500.
+ * - Prisma foreign-key errors (P2003): map to a 400 response. Thrown when
+ *   an insert/update references a row that does not exist (e.g. a table
+ *   was deleted between the caller's read and the write).
  * - Anything else: log it and respond with a generic 500. In production
  *   the message is masked so internal details never leak.
  *
@@ -63,6 +70,39 @@ export function errorHandler(
       success: false,
       message: "A record with this value already exists",
       ...(details?.target ? { field: details.target } : {}),
+    });
+    return;
+  }
+
+  // Prisma record-not-found on update/delete (P2025). The repositories
+  // throw this with a P2025-equivalent code when a row is missing or
+  // belongs to another restaurant; mapping it to 404 keeps the API
+  // honest (a foreign-restaurant lookup is indistinguishable from a
+  // missing row, which is intentional — prevents enumeration).
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { code?: string }).code === "P2025"
+  ) {
+    res.status(404).json({
+      success: false,
+      message: "Record not found",
+    });
+    return;
+  }
+
+  // Prisma foreign-key violation (P2003) — the referenced row does not
+  // exist (e.g. a table was deleted between the caller's read and the
+  // write). 400 is the most honest status: the request was well-formed,
+  // just not currently applicable.
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { code?: string }).code === "P2003"
+  ) {
+    res.status(400).json({
+      success: false,
+      message: "Referenced record no longer exists",
     });
     return;
   }

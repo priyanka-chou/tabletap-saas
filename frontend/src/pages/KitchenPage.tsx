@@ -45,6 +45,12 @@ const KitchenPage = () => {
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [advancing, setAdvancing] = useState<string | null>(null);
+  // Payment method + status recorded when an order is advanced to
+  // "Completed". The kitchen staff picks the method (Cash / UPI / Card /
+  // Online) and marks the order paid — this is the manual recording of
+  // externally-received payments the spec calls for.
+  const [paymentMethod, setPaymentMethod] = useState("");
+  const [paymentStatus, setPaymentStatus] = useState("");
 
   const fetchOrders = useCallback(() => {
     setLoading(true);
@@ -102,6 +108,11 @@ const KitchenPage = () => {
    * Advance an order to the next status in the kitchen workflow.
    * Full chain: New → Preparing → Ready → Served → Completed.
    * Each click moves the order exactly one step forward.
+   *
+   * When advancing to "Completed", the kitchen staff records how the
+   * customer paid (cash / UPI / card / online) and whether the payment
+   * was received — this is the manual payment-recording flow the spec
+   * calls for (no online gateway).
    */
   const advanceOrder = async (order: Order) => {
     const current = order.status as OrderStatus;
@@ -114,7 +125,11 @@ const KitchenPage = () => {
 
     setAdvancing(order.id);
     try {
-      const updated = await updateOrderStatus(order.id, next);
+      const extra =
+        next === "Completed"
+          ? { paymentMethod, paymentStatus: paymentStatus || "Paid" }
+          : undefined;
+      const updated = await updateOrderStatus(order.id, next, extra);
       // Guard against a sparse response (missing items/table) that would
       // otherwise crash the card render and blank the screen.
       if (!updated || !Array.isArray(updated.items) || !updated.table) {
@@ -125,6 +140,12 @@ const KitchenPage = () => {
       setOrders((prev) =>
         prev.map((o) => (o.id === order.id ? updated : o)),
       );
+      // Reset the payment fields after a successful completion so the
+      // next order the kitchen advances starts clean.
+      if (next === "Completed") {
+        setPaymentMethod("");
+        setPaymentStatus("");
+      }
     } catch (err) {
       setPageError(toOrdersApiError(err).message);
     } finally {
@@ -250,13 +271,51 @@ const KitchenPage = () => {
                         {advancing === order.id ? (
                           <Loader2 className="h-4 w-4 animate-spin text-orange-500" />
                         ) : order.status !== "Completed" ? (
-                          <button
-                            type="button"
-                            onClick={() => advanceOrder(order)}
-                            className="rounded-lg bg-orange-500 px-2.5 py-1 text-xs font-bold text-white shadow-sm transition hover:bg-orange-600"
-                          >
-                            Move to {nextLabelFor(order.status)}
-                          </button>
+                          <div className="w-full space-y-1.5">
+                            {/* Payment-recording inputs — only relevant when
+                                the order is about to be advanced to
+                                "Completed". They stay hidden for earlier
+                                transitions so the kitchen board does not
+                                get cluttered. */}
+                            {order.status === "Served" && (
+                              <>
+                                <select
+                                  value={paymentMethod}
+                                  onChange={(e) =>
+                                    setPaymentMethod(e.target.value)
+                                  }
+                                  aria-label="Payment method"
+                                  className="w-full rounded-lg border border-orange-200 bg-white px-2 py-1 text-xs text-slate-700 outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-200"
+                                >
+                                  <option value="">Payment method…</option>
+                                  <option value="Cash">Cash</option>
+                                  <option value="UPI">UPI</option>
+                                  <option value="Card">Card</option>
+                                  <option value="Online">Online</option>
+                                  <option value="Other">Other</option>
+                                </select>
+                                <select
+                                  value={paymentStatus}
+                                  onChange={(e) =>
+                                    setPaymentStatus(e.target.value)
+                                  }
+                                  aria-label="Payment status"
+                                  className="w-full rounded-lg border border-orange-200 bg-white px-2 py-1 text-xs text-slate-700 outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-200"
+                                >
+                                  <option value="Paid">Paid</option>
+                                  <option value="Unpaid">Unpaid</option>
+                                  <option value="Partial">Partial</option>
+                                </select>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => advanceOrder(order)}
+                              className="w-full rounded-lg bg-orange-500 px-2.5 py-1 text-xs font-bold text-white shadow-sm transition hover:bg-orange-600"
+                            >
+                              Move to {nextLabelFor(order.status)}
+                            </button>
+                          </div>
                         ) : null}
                       </div>
                     </article>

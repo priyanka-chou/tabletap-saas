@@ -1,16 +1,36 @@
-import { Bell, ChevronDown, Menu } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { Bell, ChevronDown, Menu, ShieldCheck } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
 import type { AuthUser } from "../../services/authApi";
 
 // ── Role label mapping ──────────────────────────────────────────────────
 
 const ROLE_LABELS: Record<string, string> = {
+  OWNER: "Restaurant Owner",
+  STAFF: "Staff",
   RESTAURANT_OWNER: "Restaurant Owner",
   ADMIN: "Admin",
 };
 
 const roleLabel = (role: string): string =>
   ROLE_LABELS[role] ?? role.replace(/_/g, " ");
+
+/**
+ * Resolve the configured super-admin email from the VITE_ADMIN_EMAIL
+ * build-time env var. When the user's email matches, an "Admin" pill is
+ * rendered in the header linking to /admin/dashboard.
+ *
+ * The backend is the source of truth (the /api/admin/* routes require the
+ * caller's email to equal ADMIN_EMAIL); this pill is purely a UX
+ * affordance so the operator can find the panel. A user whose email is
+ * not the configured admin still sees the pill but gets a 403 from the
+ * API when they open the panel (the UI handles that gracefully).
+ */
+function isAdminEmail(email: string | null): boolean {
+  const adminEmail = import.meta.env.VITE_ADMIN_EMAIL as string | undefined;
+  if (!adminEmail) return false;
+  if (!email) return false;
+  return email.trim().toLowerCase() === adminEmail.trim().toLowerCase();
+}
 
 // ── Props ───────────────────────────────────────────────────────────────
 
@@ -80,23 +100,38 @@ const Header = ({ isSidebarOpen, onMenuClick, user, isLoading }: HeaderProps) =>
       {isLoading || !user ? (
         <UserSkeleton />
       ) : (
-        <button
-          type="button"
-          onClick={() => navigate("/restaurant/settings")}
-          className="flex items-center gap-2 rounded-full border border-orange-100 py-1 pl-1 pr-2 transition hover:border-orange-200 hover:bg-orange-50 sm:pr-3"
-          aria-label="Open account settings"
-        >
-          <span className="grid h-9 w-9 place-items-center rounded-full bg-orange-100 text-sm font-bold text-orange-700">
-            {user.name.charAt(0).toUpperCase()}
-          </span>
-          <div className="hidden sm:block">
-            <p className="text-sm font-semibold text-slate-900">{user.name}</p>
-            <p className="text-xs text-slate-500">
-              {roleLabel(user.role)}
-            </p>
-          </div>
-          <ChevronDown className="hidden h-4 w-4 text-slate-400 sm:block" />
-        </button>
+        <>
+          {/* Admin pill — only visible to the configured super admin. The
+              backend enforces the same check on /api/admin/*; this is a
+              pure UI affordance so the operator can find the panel. */}
+          {isAdminEmail(user.email) && (
+            <Link
+              to="/admin/dashboard"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-700 transition hover:bg-amber-100"
+              aria-label="Open the super-admin panel"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Admin
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate("/restaurant/settings")}
+            className="flex items-center gap-2 rounded-full border border-orange-100 py-1 pl-1 pr-2 transition hover:border-orange-200 hover:bg-orange-50 sm:pr-3"
+            aria-label="Open account settings"
+          >
+            <span className="grid h-9 w-9 place-items-center rounded-full bg-orange-100 text-sm font-bold text-orange-700">
+              {user.name.charAt(0).toUpperCase()}
+            </span>
+            <div className="hidden sm:block">
+              <p className="text-sm font-semibold text-slate-900">{user.name}</p>
+              <p className="text-xs text-slate-500">
+                {roleLabel(user.role)}
+              </p>
+            </div>
+            <ChevronDown className="hidden h-4 w-4 text-slate-400 sm:block" />
+          </button>
+        </>
       )}
     </div>
   </header>

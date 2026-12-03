@@ -67,15 +67,26 @@ export const createPublicOrderByQrHandler = asyncHandler(
     const raw = req.body as {
       items?: unknown;
       discount?: unknown;
+      orderKey?: unknown;
     };
 
     // Validate items via the shared public-order validator (enforces
     // integer >= 1, per-item cap, and total cap). Throws 400 on violation.
     const items = validatePublicOrderItems(raw.items);
 
+    // orderKey (idempotency) — when present, a repeated request with the
+    // same key returns the already-created order instead of duplicating
+    // it. The value is treated as an opaque string: the DB enforces
+    // uniqueness, so a second use of the same key is a fast no-op.
+    const orderKey =
+      typeof raw.orderKey === "string" && raw.orderKey.trim() !== ""
+        ? raw.orderKey.trim()
+        : undefined;
+
     const data = await createPublicOrder(qrToken.trim(), {
       items,
       discount: typeof raw.discount === "number" ? raw.discount : undefined,
+      orderKey,
     });
 
     successResponse(res, 201, "Order placed successfully", data.order);

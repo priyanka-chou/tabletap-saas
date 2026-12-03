@@ -52,6 +52,15 @@ export interface CreateOrderInput {
   discount?: number; // absolute amount in rupees, defaults to 0
   paymentMethod?: string;
   notes?: string;
+  /**
+   * Client-minted idempotency token (32 hex chars, e.g. from
+   * crypto.getRandomValues). Required on every POST /orders: a second
+   * request carrying the same key returns the already-created order
+   * instead of duplicating it. A missing / too-short / malformed key is
+   * rejected with a 400 so a client that forgot the key cannot bypass the
+   * dedup protection.
+   */
+  orderKey: string;
 }
 
 export interface UpdateOrderStatusInput {
@@ -163,6 +172,20 @@ export function validateCreateOrder(body: unknown): CreateOrderInput {
   const notes =
     typeof raw.notes === "string" && raw.notes.trim() !== "" ? raw.notes.trim() : undefined;
 
+  // orderKey: a non-empty token that the client mints once per logical order
+  // (e.g. crypto.getRandomValues(new Uint8Array(16)).map(b => b.toString(16).padStart(2,"0")).join("")).
+  // It must be at least 16 chars (we never accept shorter keys — anything
+  // that short is brute-forceable) and at most 64. The exact charset is not
+  // validated: the DB treats it as an opaque string, so hex / uuid / base62
+  // all work. The caller is responsible for generating enough entropy.
+  const orderKey =
+    typeof raw.orderKey === "string" ? raw.orderKey.trim() : "";
+  if (orderKey.length < 16 || orderKey.length > 64) {
+    throw new ValidationError(
+      "orderKey is required and must be a string of 16–64 characters (use a random token, e.g. 32 hex chars)",
+    );
+  }
+
   return {
     tableId,
     items,
@@ -170,6 +193,7 @@ export function validateCreateOrder(body: unknown): CreateOrderInput {
     discount,
     paymentMethod,
     notes,
+    orderKey,
   };
 }
 
@@ -195,8 +219,12 @@ export function validateUpdateOrderStatus(body: unknown): UpdateOrderStatusInput
 /**
  * Check that transitioning from `from` to `to` is legal in the workflow.
  * Legal moves:
- *   - any forward step in the New → Preparing → Ready → Served → Completed chain
- *   - from any non-terminal state to Cancelled
+ *   - a single forward step in the New → Preparing → Ready → Served →
+ *     Completed chain (fromIdx + 1 === toIdx). Multi-step jumps are
+ *     rejected so the operator walks the order through every kitchen
+ *     stage (the KDS board reflects real preparation work, not a one-click
+ *     "complete everything" shortcut).
+ *   - from any non-terminal state to Cancelled.
  *   - no transitions out of Completed or Cancelled (terminal).
  */
 export function assertValidTransition(from: OrderStatus, to: OrderStatus): void {
@@ -210,8 +238,10 @@ export function assertValidTransition(from: OrderStatus, to: OrderStatus): void 
   if (fromIdx === -1 || toIdx === -1) {
     throw new ValidationError("Invalid status transition");
   }
-  if (toIdx < fromIdx) {
-    throw new ValidationError("Cannot move an order backwards through the workflow");
+  if (toIdx !== fromIdx + 1) {
+    throw new ValidationError(
+      "Cannot skip a status step: move the order forward one stage at a time",
+    );
   }
 }
 
@@ -228,6 +258,26 @@ export interface PublicOrderItemInput {
 }
 
 /**
+ * A public (customer) order create payload.
+ */
+export interface PublicCreateOrderInput {
+  items: PublicOrderItemInput[];
+  discount?: number;
+  /**
+   * Client-minted idempotency token (32 hex chars, e.g. from
+   * crypto.getRandomValues). When present, a repeated request with the same
+   * key returns the already-created order instead of duplicating it — the
+   * "Place Order" button can be tapped twice without producing two orders.
+   *
+   * Optional on the customer endpoint: a customer with no dedup key is
+   * still protected by the QR-token rate limiter (5 attempts / minute) and
+   * the table's `enabled` flag. The key just upgrades a *legitimate* retry
+   * from "409 / 429" to "200 (same order as before)".
+   */
+  orderKey?: string;
+}
+
+/**
  * Validate the `items` payload of a public (customer) order.
  *
  * Enforces, server-side:
@@ -236,7 +286,12 @@ export interface PublicOrderItemInput {
  *   - quantity is an integer >= 1 and <= PUBLIC_ORDER_MAX_QUANTITY_PER_ITEM
  *   - the total quantity across all lines is <= PUBLIC_ORDER_MAX_TOTAL_QUANTITY
  *
- * Throws a ValidationError (400) on any violation.
+ * Also accepts an optional `orderKey` (idempotency token) which is
+ * forwarded to the service for duplicate-order protection. A key that is
+ * present but malformed is silently dropped (the public endpoint has a
+ * rate limiter as the primary duplicate guard; the key is a *bonus*).
+ *
+ * Throws a ValidationError (400) on any items violation.
  */
 export function validatePublicOrderItems(
   rawItems: unknown,

@@ -38,6 +38,16 @@ export interface PublicOrderInput {
     quantity: number;
   }>;
   discount?: number;
+  /**
+   * Client-minted idempotency token (32 hex chars, e.g. from
+   * crypto.getRandomValues). When the same order is retried after a
+   * perceived failure (or the "Place Order" button is tapped twice), the
+   * backend returns the already-created order instead of duplicating it.
+   *
+   * Generate one token per logical order (mint before the first attempt,
+   * reuse it on every retry) — not per tap.
+   */
+  orderKey?: string;
 }
 
 interface SuccessEnvelope<T = unknown> {

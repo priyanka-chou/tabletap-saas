@@ -92,6 +92,20 @@ const OrderReceipt = ({ order, restaurantName }: OrderReceiptProps) => {
           <dt className="text-slate-400">Status</dt>
           <dd className="font-semibold text-slate-700">{order.status}</dd>
         </div>
+        {/* Payment information — required by the printable-receipt spec.
+            Shown only when the order has a recorded payment method (the
+            owner records it when advancing the order to Completed via
+            the kitchen / orders page, or when a customer pays at the table
+            after ordering). */}
+        {order.paymentMethod && (
+          <div className="flex justify-between">
+            <dt className="text-slate-400">Payment</dt>
+            <dd className="font-semibold text-slate-700">
+              {order.paymentMethod}
+              {order.paymentStatus ? ` · ${order.paymentStatus}` : ""}
+            </dd>
+          </div>
+        )}
       </dl>
 
       {/* Ordered items: name, qty × unit price, and the line total */}
