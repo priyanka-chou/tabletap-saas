@@ -164,6 +164,16 @@ export const updateMenuItem = async (
 ): Promise<MenuItem> => {
   const url = `/menu/${id}`;
 
+  // The backend PATCH /api/menu/:id route is wired with multer
+  // (`upload.single("image")`), so it accepts `multipart/form-data` when an
+  // image file is present. When no file is selected we send a plain JSON
+  // body (the backend's `validateUpdateMenuItem` handles JSON natively, so a
+  // text-field-only save like "change the price" still works).
+  //
+  // The shared axios instance must NOT force `Content-Type: application/json`
+  // globally, otherwise a `FormData` body is serialised as a JSON object and
+  // the uploaded file part is lost (which is what caused images to not
+  // persist). With the header unset, axios auto-sets the multipart boundary.
   if (payload.image) {
     const response = await api.patch<SuccessEnvelope<MenuItem>>(
       url,

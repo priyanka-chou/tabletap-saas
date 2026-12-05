@@ -38,13 +38,19 @@ import { useSearchParams } from "react-router-dom";
  */
 const UPLOADS_BASE = (import.meta.env.VITE_API_URL || "http://localhost:3001").replace(/\/api\/?$/, "");
 
+// ── Helpers ───────────────────────────────────────────────────────────────
+
 /**
- * Resolve a backend image path to an absolute URL the browser can load.
- * - blob: / http(s): pass through as-is.
- * - /uploads/...: prefix with UPLOADS_BASE.
- * - empty: return empty string.
+ * Resolve a backend menu image to an absolute URL the browser can load.
+ *
+ * The backend stores uploaded dish photos as a relative path
+ * (`/uploads/<file>`), so we prefix it with the server origin. Blob (live
+ * preview) and absolute http(s) URLs pass through unchanged.
+ *
+ * An empty / missing image returns `""` so the card shows its built-in
+ * placeholder instead of rendering a broken `<img src="">`.
  */
-const resolveImageSrc = (url: string): string => {
+const resolveImageSrc = (url: string | null | undefined): string => {
   if (!url) return "";
   if (url.startsWith("blob:") || url.startsWith("http")) return url;
   return `${UPLOADS_BASE}${url}`;
@@ -226,9 +232,9 @@ const CustomerMenu = () => {
   };
 
   const menuCategories = useMemo(
-    () => groupItemsByCategory(items),
-    [items],
-  );
+  () => groupItemsByCategory(allItems),
+  [allItems],
+);
 
   return (
     <div className="min-h-screen bg-[#fffaf5] text-slate-900">

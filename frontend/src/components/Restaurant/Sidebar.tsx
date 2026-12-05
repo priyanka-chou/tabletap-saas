@@ -43,6 +43,7 @@ type SidebarContentProps = {
   onToggleTabletExpand?: () => void;
   onNavigate?: () => void;
   onClose?: () => void;
+  pendingOrdersCount?: number;
 };
 
 function SidebarContent({
@@ -52,6 +53,7 @@ function SidebarContent({
   onToggleTabletExpand,
   onNavigate,
   onClose,
+  pendingOrdersCount = 0,
 }: SidebarContentProps) {
   const navigate = useNavigate();
   const toggleLabel = isTabletExpanded ? "Collapse sidebar" : "Expand sidebar";
@@ -139,8 +141,31 @@ function SidebarContent({
               onClick={onNavigate}
               end={to === "/restaurant/dashboard"}
             >
-              <Icon className="h-5 w-5 shrink-0" strokeWidth={1.8} />
-              {!compact && label}
+              <span className="relative inline-flex shrink-0">
+  <Icon className="h-5 w-5" strokeWidth={1.8} />
+
+  {compact &&
+    pendingOrdersCount > 0 &&
+    (label === "Orders" || label === "Kitchen") && (
+      <span className="absolute -right-2 -top-2 grid h-4 min-w-4 place-items-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white">
+        {pendingOrdersCount > 99 ? "99+" : pendingOrdersCount}
+      </span>
+    )}
+</span>
+
+{!compact && (
+  <>
+    <span>{label}</span>
+    <span className="ml-auto" />
+
+    {pendingOrdersCount > 0 &&
+      (label === "Orders" || label === "Kitchen") && (
+        <span className="rounded-full bg-red-500 px-2 py-0.5 text-xs font-bold text-white">
+          {pendingOrdersCount > 99 ? "99+" : pendingOrdersCount}
+        </span>
+      )}
+  </>
+)}
             </NavLink>
           ))}
         </div>
@@ -169,6 +194,7 @@ type SidebarProps = {
   onClose: () => void;
   isTabletExpanded: boolean;
   onToggleTabletExpand: () => void;
+  pendingOrdersCount: number;
 };
 
 const Sidebar = ({
@@ -176,10 +202,11 @@ const Sidebar = ({
   onClose,
   isTabletExpanded,
   onToggleTabletExpand,
+  pendingOrdersCount,
 }: SidebarProps) => (
   <>
     <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 border-r border-orange-100 bg-white lg:block">
-      <SidebarContent />
+      <SidebarContent pendingOrdersCount={pendingOrdersCount} />
     </aside>
 
     <aside
@@ -188,11 +215,12 @@ const Sidebar = ({
       }`}
     >
       <SidebarContent
-        compact={!isTabletExpanded}
-        showCollapseToggle
-        isTabletExpanded={isTabletExpanded}
-        onToggleTabletExpand={onToggleTabletExpand}
-      />
+  compact={!isTabletExpanded}
+  showCollapseToggle
+  isTabletExpanded={isTabletExpanded}
+  onToggleTabletExpand={onToggleTabletExpand}
+  pendingOrdersCount={pendingOrdersCount}
+/>
     </aside>
 
     <div
@@ -213,7 +241,11 @@ const Sidebar = ({
           isOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <SidebarContent onNavigate={onClose} onClose={onClose} />
+       <SidebarContent
+  onNavigate={onClose}
+  onClose={onClose}
+  pendingOrdersCount={pendingOrdersCount}
+/>
       </aside>
     </div>
   </>

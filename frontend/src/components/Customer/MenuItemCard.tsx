@@ -31,6 +31,9 @@ const MenuItemCard = ({
         alt={item.name}
         loading="lazy"
         onError={(event) => {
+          // A broken image (missing file, empty URL, network error) must
+          // reveal the placeholder behind it instead of showing a broken-
+          // image glyph.
           event.currentTarget.style.display = "none";
         }}
         className="relative h-full w-full object-cover transition duration-300 group-hover:scale-105"
