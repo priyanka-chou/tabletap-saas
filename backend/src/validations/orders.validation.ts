@@ -29,6 +29,41 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 export const PUBLIC_ORDER_MAX_QUANTITY_PER_ITEM = 20;
 export const PUBLIC_ORDER_MAX_TOTAL_QUANTITY = 100;
 
+/**
+ * Public customers are NOT authorized to apply discounts: there is no
+ * server-side coupon/voucher flow. The only permitted client-supplied value
+ * is therefore 0. Keeping this as an explicit limit (rather than silently
+ * trusting the field) makes the business rule clear and prevents a
+ * manipulated request from reducing the order total.
+ */
+export const PUBLIC_ORDER_MAX_DISCOUNT = 0;
+
+/**
+ * Idempotency-key bounds. The key is client-minted, so it must be long
+ * enough to be unguessable and bounded so it cannot be used as a storage
+ * abuse vector. The charset is intentionally conservative: letters, digits,
+ * hyphens and underscores (hex, base64url, UUIDs all fit).
+ */
+export const ORDER_KEY_MIN_LENGTH = 16;
+export const ORDER_KEY_MAX_LENGTH = 64;
+const ORDER_KEY_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+function assertOrderKeyFormat(orderKey: string): void {
+  if (
+    orderKey.length < ORDER_KEY_MIN_LENGTH ||
+    orderKey.length > ORDER_KEY_MAX_LENGTH
+  ) {
+    throw new ValidationError(
+      `orderKey must be between ${ORDER_KEY_MIN_LENGTH} and ${ORDER_KEY_MAX_LENGTH} characters (use a random token, e.g. 32 hex chars)`,
+    );
+  }
+  if (!ORDER_KEY_PATTERN.test(orderKey)) {
+    throw new ValidationError(
+      "orderKey may only contain letters, digits, hyphens and underscores",
+    );
+  }
+}
+
 /** The non-terminal statuses from which a forward transition is valid. */
 const FORWARD_CHAIN: OrderStatus[] = [
   "New",
@@ -174,17 +209,18 @@ export function validateCreateOrder(body: unknown): CreateOrderInput {
 
   // orderKey: a non-empty token that the client mints once per logical order
   // (e.g. crypto.getRandomValues(new Uint8Array(16)).map(b => b.toString(16).padStart(2,"0")).join("")).
-  // It must be at least 16 chars (we never accept shorter keys — anything
-  // that short is brute-forceable) and at most 64. The exact charset is not
-  // validated: the DB treats it as an opaque string, so hex / uuid / base62
-  // all work. The caller is responsible for generating enough entropy.
+  // It must be 16–64 characters (we never accept shorter keys — anything
+  // that short is brute-forceable) and use only letters, digits, hyphens
+  // and underscores. The caller is responsible for generating enough
+  // entropy.
   const orderKey =
     typeof raw.orderKey === "string" ? raw.orderKey.trim() : "";
-  if (orderKey.length < 16 || orderKey.length > 64) {
+  if (orderKey === "") {
     throw new ValidationError(
       "orderKey is required and must be a string of 16–64 characters (use a random token, e.g. 32 hex chars)",
     );
   }
+  assertOrderKeyFormat(orderKey);
 
   return {
     tableId,
@@ -262,19 +298,76 @@ export interface PublicOrderItemInput {
  */
 export interface PublicCreateOrderInput {
   items: PublicOrderItemInput[];
-  discount?: number;
   /**
-   * Client-minted idempotency token (32 hex chars, e.g. from
-   * crypto.getRandomValues). When present, a repeated request with the same
-   * key returns the already-created order instead of duplicating it — the
-   * "Place Order" button can be tapped twice without producing two orders.
+   * Client-minted idempotency token (16–64 chars, e.g. 32 hex chars). When
+   * present, a repeated request with the same key returns the already-created
+   * order instead of duplicating it — the "Place Order" button can be tapped
+   * twice without producing two orders.
    *
    * Optional on the customer endpoint: a customer with no dedup key is
    * still protected by the QR-token rate limiter (5 attempts / minute) and
    * the table's `enabled` flag. The key just upgrades a *legitimate* retry
-   * from "409 / 429" to "200 (same order as before)".
+   * from "409 / 429" to "201 (same order as before)".
    */
   orderKey?: string;
+}
+
+/**
+ * Validate the optional `orderKey` of a public (customer) order.
+ *
+ * A missing key is allowed (the service mints a server-side key). A present
+ * key must be a 16–64 character token using only letters, digits, hyphens
+ * and underscores. Enforcing this server-side stops a client from using a
+ * short/guessable key to probe or collide with another order.
+ *
+ * Throws a ValidationError (400) when the field is present but malformed.
+ */
+export function validatePublicOrderKey(
+  rawOrderKey: unknown,
+): string | undefined {
+  if (rawOrderKey === undefined || rawOrderKey === null) {
+    return undefined;
+  }
+  if (typeof rawOrderKey !== "string") {
+    throw new ValidationError("orderKey must be a string when provided");
+  }
+  const orderKey = rawOrderKey.trim();
+  if (orderKey === "") {
+    throw new ValidationError("orderKey must not be empty when provided");
+  }
+  assertOrderKeyFormat(orderKey);
+  return orderKey;
+}
+
+/**
+ * Validate a client-supplied discount on a public (customer) order.
+ *
+ * Public customers are not authorized to apply discounts because there is
+ * no server-side coupon/voucher flow. The only permitted value is 0; any
+ * other value is rejected so a manipulated request can never reduce (or
+ * zero out) the order total. The service also persists 0 as defence in
+ * depth, so even a caller that bypasses this validator cannot inject a
+ * discount.
+ *
+ * Throws a ValidationError (400) for a non-finite, negative, fractional or
+ * non-zero discount.
+ */
+export function validatePublicOrderDiscount(rawDiscount: unknown): number {
+  if (rawDiscount === undefined || rawDiscount === null) {
+    return 0;
+  }
+  if (typeof rawDiscount !== "number" || !Number.isFinite(rawDiscount)) {
+    throw new ValidationError("discount must be a finite number");
+  }
+  if (!Number.isInteger(rawDiscount) || rawDiscount < 0) {
+    throw new ValidationError("discount must be a non-negative integer");
+  }
+  if (rawDiscount > PUBLIC_ORDER_MAX_DISCOUNT) {
+    throw new ValidationError(
+      "Discounts are not available for customer orders",
+    );
+  }
+  return 0;
 }
 
 /**
@@ -286,10 +379,8 @@ export interface PublicCreateOrderInput {
  *   - quantity is an integer >= 1 and <= PUBLIC_ORDER_MAX_QUANTITY_PER_ITEM
  *   - the total quantity across all lines is <= PUBLIC_ORDER_MAX_TOTAL_QUANTITY
  *
- * Also accepts an optional `orderKey` (idempotency token) which is
- * forwarded to the service for duplicate-order protection. A key that is
- * present but malformed is silently dropped (the public endpoint has a
- * rate limiter as the primary duplicate guard; the key is a *bonus*).
+ * The optional idempotency key and discount are validated separately by
+ * `validatePublicOrderKey` and `validatePublicOrderDiscount`.
  *
  * Throws a ValidationError (400) on any items violation.
  */

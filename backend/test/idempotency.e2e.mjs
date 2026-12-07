@@ -42,7 +42,9 @@ async function main() {
       body: JSON.stringify({ items: [{ menuItemId: itemId, quantity: 1 }], orderKey }),
     });
     const j = await r.json();
-    return { status: r.status, orderId: j?.data?.id ?? null, message: j?.message };
+    // The public response is a minimal DTO (no internal order id); the
+    // human-readable order number is the public identifier we compare.
+    return { status: r.status, orderNumber: j?.data?.number ?? null, message: j?.message };
   };
 
   // ── 1. Normal retry: two sequential requests, same key ────────────────
@@ -52,23 +54,23 @@ async function main() {
   const normalRetryOk =
     first.status === 201 &&
     second.status === 201 &&
-    first.orderId !== null &&
-    first.orderId === second.orderId;
+    first.orderNumber !== null &&
+    first.orderNumber === second.orderNumber;
   console.log("NORMAL RETRY:", JSON.stringify({ first, second, normalRetryOk }));
 
   // ── 2. Concurrent duplicate: 3 parallel requests, same key ────────────
   const concurrent = await Promise.all(Array.from({ length: 3 }, () => place(key)));
-  const uniqueOrderIds = new Set(concurrent.map((r) => r.orderId));
+  const uniqueOrderNumbers = new Set(concurrent.map((r) => r.orderNumber));
   const all201 = concurrent.every((r) => r.status === 201);
-  const concurrentOk = all201 && uniqueOrderIds.size === 1;
+  const concurrentOk = all201 && uniqueOrderNumbers.size === 1;
   console.log(
     "CONCURRENT:",
     JSON.stringify({
       requests: 3,
-      uniqueOrderIds: uniqueOrderIds.size,
+      uniqueOrderNumbers: uniqueOrderNumbers.size,
       all201,
       concurrentOk,
-      ids: Array.from(uniqueOrderIds),
+      numbers: Array.from(uniqueOrderNumbers),
       statuses: concurrent.map((r) => r.status),
       messages: concurrent.map((r) => r.message),
     }),

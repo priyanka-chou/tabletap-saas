@@ -142,23 +142,78 @@ export interface PublicCreateOrderInput {
     menuItemId: string;
     quantity: number;
   }>;
-  discount?: number;
   /**
-   * Client-minted idempotency token (32 hex chars, e.g. from
-   * crypto.getRandomValues). When present, a repeated request with the
-   * same key returns the already-created order instead of duplicating it.
+   * Client-minted idempotency token (16–64 chars, e.g. 32 hex chars). When
+   * present, a repeated request with the same key returns the already-created
+   * order instead of duplicating it.
    *
    * Optional: the QR-token rate limiter (5 / minute) already prevents
    * rapid-fire duplicates. The key just upgrades a *legitimate* retry
    * (a "Place Order" tap that timed out on the wire) from "409" to
-   * "200 (same order as before)" so the customer is never confused about
+   * "201 (same order as before)" so the customer is never confused about
    * whether their order went through.
    */
   orderKey?: string;
 }
 
+/**
+ * Public-safe order line. Only the fields a customer needs to see are
+ * included — no internal ids, no menu-item foreign keys.
+ */
+export interface PublicOrderItem {
+  name: string;
+  quantity: number;
+  price: number;
+}
+
+/**
+ * Public-safe order DTO returned by the customer order endpoint.
+ *
+ * Deliberately excludes internal identifiers (order id, tableId,
+ * restaurantId), the idempotency key, and payment internals. The customer
+ * only needs the human-readable order number, the current status, the
+ * table number, the totals, and the ordered lines.
+ */
+export interface PublicOrderResponse {
+  number: number;
+  status: string;
+  tableNumber: number | null;
+  subtotal: number;
+  tax: number;
+  discount: number;
+  total: number;
+  placedAt: Date;
+  items: PublicOrderItem[];
+}
+
 export interface PublicCreateOrderResponse {
-  order: Order & { items: OrderItem[] };
+  order: PublicOrderResponse;
+}
+
+/**
+ * Map a full Prisma order (with items) to the public-safe response shape.
+ * Keep this whitelist explicit: adding a field here is the only way it can
+ * reach an unauthenticated customer.
+ */
+function toPublicOrderResponse(
+  order: Order & { items: OrderItem[] },
+  tableNumber: number | null,
+): PublicOrderResponse {
+  return {
+    number: order.number,
+    status: order.status,
+    tableNumber,
+    subtotal: order.subtotal,
+    tax: order.tax,
+    discount: order.discount,
+    total: order.total,
+    placedAt: order.placedAt,
+    items: order.items.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      price: item.price,
+    })),
+  };
 }
 
 /**
@@ -257,7 +312,11 @@ export async function createPublicOrder(
       ? (restaurant.settings as { taxRate?: number }).taxRate
       : undefined;
   const taxRate = settingsTaxRate ?? 0;
-  const discount = input.discount ?? 0;
+
+  // Public customers are not authorized to apply discounts. The controller
+  // rejects any non-zero value before this point; persist 0 as defence in
+  // depth so a manipulated request can never reduce or zero out the total.
+  const discount = 0;
 
   const subtotal = orderItems.reduce(
     (sum, item) => sum + item.price * item.quantity,
@@ -271,13 +330,23 @@ export async function createPublicOrder(
   // but the response was lost, so the customer tapped again). If one
   // exists, return it instead of creating a second — a double-tap on
   // "Place Order" never duplicates the order.
+  //
+  // The lookup is scoped to this restaurant AND table. `orderKey` is unique
+  // across the whole table, but scoping here guarantees that a key minted
+  // for one restaurant/table can never return another tenant's order (and
+  // a cross-tenant collision falls through to a P2002 → 409 rather than a
+  // data leak).
   if (input.orderKey) {
     const existing = await prisma.order.findFirst({
-      where: { orderKey: input.orderKey },
+      where: {
+        orderKey: input.orderKey,
+        restaurantId: restaurant.id,
+        tableId: table.id,
+      },
       include: { items: true },
     });
     if (existing) {
-      return { order: existing };
+      return { order: toPublicOrderResponse(existing, table.number) };
     }
   }
 
@@ -336,13 +405,18 @@ export async function createPublicOrder(
       err !== null &&
       (err as { code?: string }).code === "P2002"
     ) {
-      // A concurrent identical request committed first. Resolve to it.
+      // A concurrent identical request committed first. Resolve to it,
+      // but only within this restaurant + table (same scoping as above).
       const existing = await prisma.order.findFirst({
-        where: { orderKey: input.orderKey },
+        where: {
+          orderKey: input.orderKey,
+          restaurantId: restaurant.id,
+          tableId: table.id,
+        },
         include: { items: true },
       });
       if (existing) {
-        return { order: existing };
+        return { order: toPublicOrderResponse(existing, table.number) };
       }
     }
     throw err;
@@ -362,5 +436,5 @@ export async function createPublicOrder(
   // below is unchanged; this is purely an additional real-time signal.
   emitOrderEvent(restaurant.id, "order:new", orderWithItems);
 
-  return { order: orderWithItems };
+  return { order: toPublicOrderResponse(orderWithItems, table.number) };
 }

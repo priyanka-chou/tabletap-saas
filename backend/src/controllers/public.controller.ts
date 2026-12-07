@@ -5,7 +5,11 @@ import {
   getPublicMenuByQrToken,
   createPublicOrder,
 } from "../services/public.service.js";
-import { validatePublicOrderItems } from "../validations/orders.validation.js";
+import {
+  validatePublicOrderItems,
+  validatePublicOrderKey,
+  validatePublicOrderDiscount,
+} from "../validations/orders.validation.js";
 import { AppError } from "../error/AppError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { successResponse } from "../utils/apiResponse.js";
@@ -53,9 +57,13 @@ export const getPublicMenuByQrHandler = asyncHandler(
 );
 
 // ─── POST /api/public/qr/:qrToken/orders ───────────────────────────────
-// Body: { items: [{ menuItemId, quantity }], discount? }
+// Body: { items: [{ menuItemId, quantity }], orderKey? }
 // The table + restaurant are resolved from the QR token in the path, not
 // from anything the client could tamper with.
+//
+// Public customers may NOT apply a discount: there is no server-side
+// coupon flow. A non-zero `discount` is rejected explicitly rather than
+// trusted, so a manipulated request cannot produce a free/zero-total order.
 
 export const createPublicOrderByQrHandler = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
@@ -74,18 +82,17 @@ export const createPublicOrderByQrHandler = asyncHandler(
     // integer >= 1, per-item cap, and total cap). Throws 400 on violation.
     const items = validatePublicOrderItems(raw.items);
 
-    // orderKey (idempotency) — when present, a repeated request with the
-    // same key returns the already-created order instead of duplicating
-    // it. The value is treated as an opaque string: the DB enforces
-    // uniqueness, so a second use of the same key is a fast no-op.
-    const orderKey =
-      typeof raw.orderKey === "string" && raw.orderKey.trim() !== ""
-        ? raw.orderKey.trim()
-        : undefined;
+    // orderKey (idempotency) — when present, it must be a 16–64 character
+    // opaque token. A malformed/short key is rejected (400) rather than
+    // silently dropped, so a client cannot probe using a guessable key.
+    const orderKey = validatePublicOrderKey(raw.orderKey);
+
+    // Reject any client-supplied discount. The returned value is always 0;
+    // the service also hard-codes the persisted discount to 0.
+    validatePublicOrderDiscount(raw.discount);
 
     const data = await createPublicOrder(qrToken.trim(), {
       items,
-      discount: typeof raw.discount === "number" ? raw.discount : undefined,
       orderKey,
     });
 

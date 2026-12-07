@@ -101,6 +101,9 @@ async function seed() {
   await createTable("qty", 2);
   await createTable("avail", 3);
   await createTable("burst", 4);
+  await createTable("discount", 5);
+  await createTable("key", 6);
+  await createTable("idem", 7);
 
   // An available item the customer can order.
   const avail = await client.query(
@@ -140,6 +143,15 @@ async function seed() {
     ["testitem_foreign_" + suffix, created.foreignRestaurantId],
   );
   created.items.foreign = foreignItem.rows[0].id;
+
+  // A table on the other restaurant, used for the cross-tenant orderKey
+  // isolation check.
+  const foreignTableToken = `e2e-foreign-${suffix}`;
+  await client.query(
+    'INSERT INTO tables (id, "restaurantId", number, capacity, "qrToken", "updatedAt") VALUES ($1,$2,$3,4,$4, now())',
+    ["testtable_foreign_" + suffix, created.foreignRestaurantId, 1, foreignTableToken],
+  );
+  created.tokens.foreign = foreignTableToken;
 }
 
 async function cleanUp() {
@@ -154,7 +166,13 @@ async function cleanUp() {
       await client.query("DELETE FROM orders WHERE \"restaurantId\"=$1", [created.restaurantId]);
     }
     if (created.foreignRestaurantId) {
+      await client.query(
+        "DELETE FROM order_items WHERE \"orderId\" IN (SELECT id FROM orders WHERE \"restaurantId\"=$1)",
+        [created.foreignRestaurantId],
+      ).catch(() => {});
+      await client.query("DELETE FROM orders WHERE \"restaurantId\"=$1", [created.foreignRestaurantId]).catch(() => {});
       await client.query("DELETE FROM menu_items WHERE \"restaurantId\"=$1", [created.foreignRestaurantId]);
+      await client.query("DELETE FROM tables WHERE \"restaurantId\"=$1", [created.foreignRestaurantId]);
       await client.query("DELETE FROM restaurants WHERE id=$1", [created.foreignRestaurantId]);
     }
     if (created.restaurantId) {
@@ -200,15 +218,44 @@ test("a valid available item places an order with DB-sourced prices", async () =
   });
   assert.equal(res.status, 201, "expected 201 for a valid order");
   const order = res.json.data;
-  assert.ok(order.id, "order should have an id");
-  assert.equal(order.restaurantId, created.restaurantId);
-  assert.equal(order.tableId, created.tableIds[0], "order should belong to the valid table");
+  // Public-safe DTO: human-readable number/status/totals/items only.
+  assert.equal(typeof order.number, "number", "order should have a number");
+  assert.equal(order.status, "New");
+  assert.equal(order.tableNumber, 1, "order should expose the resolved table number");
   // Price must be the DB price (100), not the client-supplied 1.
   assert.equal(order.subtotal, 100 * 3, "subtotal should use the DB item price");
-  assert.equal(order.status, "New");
+  assert.equal(order.tax, 0, "no tax rate configured");
+  assert.equal(order.discount, 0, "public orders never carry a discount");
+  assert.equal(order.total, 300, "total must not be client-controlled");
   assert.ok(order.items?.length === 1, "order should include the item");
+  assert.equal(order.items[0].name, "Available Dish");
   assert.equal(order.items[0].price, 100, "order item price must come from the DB");
   assert.equal(order.items[0].quantity, 3);
+
+  // Internal / sensitive fields must not leak through the public endpoint.
+  for (const leaked of [
+    "id",
+    "orderKey",
+    "restaurantId",
+    "tableId",
+    "paymentMethod",
+    "paymentStatus",
+  ]) {
+    assert.equal(
+      order[leaked],
+      undefined,
+      `public response must not expose ${leaked}`,
+    );
+  }
+
+  // The persisted row still belongs to the QR-resolved restaurant/table.
+  const persisted = await client.query(
+    'SELECT "restaurantId", "tableId" FROM orders WHERE "restaurantId"=$1 AND number=$2',
+    [created.restaurantId, order.number],
+  );
+  assert.equal(persisted.rows.length, 1, "order should be persisted");
+  assert.equal(persisted.rows[0].restaurantId, created.restaurantId);
+  assert.equal(persisted.rows[0].tableId, created.tableIds[0]);
 });
 
 // ── 2. Quantity validation (own token) ─────────────────────────────────────
@@ -304,4 +351,105 @@ test("rapid duplicate submissions are rate-limited", async () => {
   assert.equal(okCount, 5, "expected exactly 5 successful attempts, got: " + JSON.stringify(results));
   assert.ok(results.slice(0, 5).every((s) => s === 201), "first 5 should all be 201");
   assert.ok(results.slice(5).every((s) => s === 429), "attempts 6+ should all be 429");
+});
+
+// ── 5. Client-supplied discount is rejected ────────────────────────────────
+test("a client-supplied discount is rejected (no free/zero-total order)", async () => {
+  const res = await api("POST", `/public/qr/${created.tokens.discount}/orders`, {
+    body: {
+      items: [{ menuItemId: created.items.available, quantity: 1 }],
+      discount: 1000000,
+    },
+  });
+  assert.equal(res.status, 400, "expected 400 for a client-supplied discount");
+  assert.equal(res.json?.data, undefined, "a rejected discount must not return an order");
+});
+
+test("a negative or fractional discount is rejected", async () => {
+  const negative = await api("POST", `/public/qr/${created.tokens.discount}/orders`, {
+    body: {
+      items: [{ menuItemId: created.items.available, quantity: 1 }],
+      discount: -10,
+    },
+  });
+  assert.equal(negative.status, 400, "expected 400 for a negative discount");
+
+  const fractional = await api("POST", `/public/qr/${created.tokens.discount}/orders`, {
+    body: {
+      items: [{ menuItemId: created.items.available, quantity: 1 }],
+      discount: 1.5,
+    },
+  });
+  assert.equal(fractional.status, 400, "expected 400 for a fractional discount");
+});
+
+// ── 6. orderKey format validation + legitimate retry ───────────────────────
+test("a short or malformed orderKey is rejected", async () => {
+  const short = await api("POST", `/public/qr/${created.tokens.key}/orders`, {
+    body: {
+      items: [{ menuItemId: created.items.available, quantity: 1 }],
+      orderKey: "short",
+    },
+  });
+  assert.equal(short.status, 400, "expected 400 for a short orderKey");
+
+  const malformed = await api("POST", `/public/qr/${created.tokens.key}/orders`, {
+    body: {
+      items: [{ menuItemId: created.items.available, quantity: 1 }],
+      orderKey: "bad key with spaces!!!",
+    },
+  });
+  assert.equal(malformed.status, 400, "expected 400 for a malformed orderKey");
+});
+
+test("a legitimate retry with the same orderKey returns the same order", async () => {
+  const key = "e2e-key-retry-" + Date.now().toString(36);
+  const body = {
+    items: [{ menuItemId: created.items.available, quantity: 1 }],
+    orderKey: key,
+  };
+
+  const first = await api("POST", `/public/qr/${created.tokens.idem}/orders`, { body });
+  const second = await api("POST", `/public/qr/${created.tokens.idem}/orders`, { body });
+
+  assert.equal(first.status, 201, "first attempt should succeed");
+  assert.equal(second.status, 201, "retry should resolve to the existing order");
+  assert.equal(
+    first.json.data.number,
+    second.json.data.number,
+    "a retry must return the same order number",
+  );
+});
+
+// ── 7. Cross-tenant orderKey isolation ─────────────────────────────────────
+test("an orderKey from another restaurant cannot retrieve that restaurant's order", async () => {
+  const key = "e2e-cross-tenant-" + Date.now().toString(36);
+
+  // Restaurant A (the QR-resolved tenant) creates an order with the key.
+  const a = await api("POST", `/public/qr/${created.tokens.valid}/orders`, {
+    body: {
+      items: [{ menuItemId: created.items.available, quantity: 1 }],
+      orderKey: key,
+    },
+  });
+  assert.equal(a.status, 201, "restaurant A should create the order");
+
+  // Restaurant B tries to reuse the same key on its own table. Because the
+  // key is globally unique it cannot create a new order, and because the
+  // lookup is tenant-scoped it must never return A's order.
+  const b = await api("POST", `/public/qr/${created.tokens.foreign}/orders`, {
+    body: {
+      items: [{ menuItemId: created.items.foreign, quantity: 1 }],
+      orderKey: key,
+    },
+  });
+  assert.ok(
+    b.status === 409 || b.status === 400,
+    "cross-tenant orderKey must not succeed, got " + b.status,
+  );
+  assert.equal(
+    b.json?.data,
+    undefined,
+    "cross-tenant orderKey must not return another restaurant's order",
+  );
 });

@@ -256,7 +256,15 @@ test("a successful public order emits order:new to the owner's room", async () =
     body: { items: [{ menuItemId: f.items.available, quantity: 2 }] },
   });
   assert.equal(res.status, 201, "expected 201 for a valid order");
-  f.orders.newOrder = res.json.data.id;
+  // The public response is a minimal DTO without the internal order id.
+  // Look the row up by the tenant-scoped, human-readable order number so
+  // the socket assertions can still compare against the true id.
+  const created = await client.query(
+    'SELECT id FROM orders WHERE "restaurantId"=$1 AND number=$2',
+    [f.restaurantId, res.json.data.number],
+  );
+  assert.equal(created.rows.length, 1, "created order should exist in the DB");
+  f.orders.newOrder = created.rows[0].id;
 
   const events = await collecting;
   assert.equal(

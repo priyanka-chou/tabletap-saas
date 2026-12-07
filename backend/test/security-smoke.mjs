@@ -187,13 +187,22 @@ async function main() {
     },
   });
   const manipOrder = manipulated.json?.data ?? {};
+  // The public response is a minimal DTO (no restaurantId), so verify the
+  // tenant/price server-side in the persisted row.
+  const manipRow = await client.query(
+    'SELECT "restaurantId", subtotal, total FROM orders WHERE "restaurantId"=$1 AND number=$2',
+    [A.restId, manipOrder.number],
+  );
   check(
     "Client-supplied restaurantId/price/total are ignored (order belongs to A, subtotal=200)",
     manipulated.status === 201 &&
-      manipOrder.restaurantId === A.restId &&
       manipOrder.subtotal === 200 &&
-      manipOrder.total === 200,
-    manipOrder,
+      manipOrder.total === 200 &&
+      manipRow.rows.length === 1 &&
+      manipRow.rows[0].restaurantId === A.restId &&
+      manipRow.rows[0].subtotal === 200 &&
+      manipRow.rows[0].total === 200,
+    { manipOrder, manipRow: manipRow.rows },
   );
 
   console.log("\n── 5. Invalid status transitions ──────────────────────────");

@@ -201,7 +201,10 @@ export async function createOrder(
       (err as { code?: string }).code === "P2002"
     ) {
       const existing = await prisma.order.findFirst({
-        where: { orderKey: createData.orderKey },
+        // Scope by restaurantId so a key from another tenant can never
+        // resolve to (and leak) that tenant's order. A cross-tenant
+        // collision therefore re-throws the P2002 → 409 instead.
+        where: { orderKey: createData.orderKey, restaurantId },
         include: { items: true },
       });
       if (existing) {

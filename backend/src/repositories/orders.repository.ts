@@ -176,12 +176,13 @@ export class OrderRepositoryImpl implements OrderRepository {
   async create(restaurantId: string, data: CreateOrderData): Promise<Order> {
     // Idempotent create: when a request carrying an already-used orderKey
     // arrives (a retry / double-tap after a perceived failure), return the
-    // existing row instead of inserting a duplicate. A fresh unique key
-    // inserts normally; a concurrent insert of the same key surfaces as
-    // P2002 (handled by the global error middleware → 409), so the client
-    // can always retry.
+    // existing row instead of inserting a duplicate. The lookup is scoped
+    // to this restaurant so a key from another tenant can never resolve to
+    // (and leak) that tenant's order. A fresh unique key inserts normally;
+    // a concurrent insert of the same key surfaces as P2002 (handled by the
+    // global error middleware → 409), so the client can always retry.
     const existing = await prisma.order.findFirst({
-      where: { orderKey: data.orderKey },
+      where: { orderKey: data.orderKey, restaurantId },
       include: { items: true },
     });
     if (existing) return existing;
