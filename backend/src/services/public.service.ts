@@ -476,7 +476,7 @@ export async function createPublicOrder(
   // Re-fetch with items so the response is complete.
   const orderWithItems = await prisma.order.findUniqueOrThrow({
     where: { id: order.id },
-    include: { items: true },
+    include: { items: true, table: true },
   });
 
   // Notify the restaurant's kitchen/owner screens that a new order just

@@ -274,6 +274,11 @@ test("a successful public order emits order:new to the owner's room", async () =
   );
   assert.equal(events[0].id, f.orders.newOrder, "event payload should carry the new order id");
   assert.equal(events[0].status, "New");
+  assert.equal(
+    events[0].table?.number,
+    1,
+    "event payload should carry the correct table number",
+  );
   assert.ok(Array.isArray(events[0].items), "event payload should include items");
   assert.equal(events[0].items.length, 1);
 });
