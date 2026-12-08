@@ -8,9 +8,10 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test": "node --test test/public-order.test.mjs test/order-events.test.mjs",
+    "test": "node --test test/public-order.test.mjs test/order-events.test.mjs test/notifications.test.mjs test/order-tracking.test.mjs",
     "test:public-order": "node --test test/public-order.test.mjs",
-    "test:order-events": "node --test test/order-events.test.mjs"
+    "test:order-events": "node --test test/order-events.test.mjs",
+    "test:order-tracking": "node --test test/order-tracking.test.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

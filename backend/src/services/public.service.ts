@@ -1,5 +1,6 @@
 import { prisma } from "../config/prisma.js";
 import { emitOrderEvent } from "../socket.js";
+import { createNotification } from "./notification.service.js";
 import type {
   MenuItem,
   Order,
@@ -9,6 +10,11 @@ import type {
 } from "../generated/prisma/client.js";
 import { AppError } from "../error/AppError.js";
 import { randomUUID } from "node:crypto";
+import {
+  generateOrderTrackingToken,
+  hashOrderTrackingToken,
+} from "../utils/orderTrackingToken.js";
+import { ORDER_TRACKING_NOT_FOUND_MESSAGE } from "../validations/orders.validation.js";
 /**
  * Public menu service — unauthenticated, used by the customer-facing
  * /customer/menu surface. The restaurant is identified by slug so a
@@ -188,6 +194,12 @@ export interface PublicOrderResponse {
 
 export interface PublicCreateOrderResponse {
   order: PublicOrderResponse;
+  /**
+   * The raw customer tracking token. Returned to the customer **once**, in the
+   * successful creation response. Only its SHA-256 hash is persisted on the
+   * order, so this value cannot be recovered from the database afterwards.
+   */
+  trackingToken: string;
 }
 
 /**
@@ -214,6 +226,23 @@ function toPublicOrderResponse(
       price: item.price,
     })),
   };
+}
+
+/**
+ * Issue a fresh tracking token for an existing order and persist only its hash.
+ *
+ * Used on a legitimate idempotent retry (the customer tapped "Place Order"
+ * again because the first response was lost). The retry succeeds and gets a
+ * working link again. Trade-off: the order stores a single hash, so once a new
+ * token is issued the previously issued link stops working.
+ */
+async function rotateOrderTrackingToken(orderId: string): Promise<string> {
+  const { token, hash } = generateOrderTrackingToken();
+  await prisma.order.update({
+    where: { id: orderId },
+    data: { trackingTokenHash: hash },
+  });
+  return token;
 }
 
 /**
@@ -346,7 +375,15 @@ export async function createPublicOrder(
       include: { items: true },
     });
     if (existing) {
-      return { order: toPublicOrderResponse(existing, table.number) };
+      // Legitimate retry: rotate the capability so the customer gets a fresh
+      // working tracking link without exposing another tenant's order. The
+      // scoped lookup above guarantees the order belongs to this restaurant
+      // and table.
+      const trackingToken = await rotateOrderTrackingToken(existing.id);
+      return {
+        order: toPublicOrderResponse(existing, table.number),
+        trackingToken,
+      };
     }
   }
 
@@ -356,6 +393,12 @@ export async function createPublicOrder(
     _max: { number: true },
   });
   const number = (maxNum._max.number ?? 0) + 1;
+
+  // Generate the customer's tracking capability. Only the SHA-256 hash is
+  // persisted (inside the transaction); the raw token is returned exactly once
+  // in the successful creation response below and is never stored or logged.
+  const { token: trackingToken, hash: trackingTokenHash } =
+    generateOrderTrackingToken();
 
   // Create the order + items in a transaction, and mark the table occupied.
   //
@@ -379,6 +422,7 @@ export async function createPublicOrder(
           discount,
           total,
           orderKey: input.orderKey ?? randomUUID(),
+          trackingTokenHash,
         },
       });
       if (orderItems.length > 0) {
@@ -416,7 +460,13 @@ export async function createPublicOrder(
         include: { items: true },
       });
       if (existing) {
-        return { order: toPublicOrderResponse(existing, table.number) };
+        // Concurrent duplicate: rotate to a fresh capability as on the normal
+        // retry path, still scoped to this restaurant + table.
+        const freshToken = await rotateOrderTrackingToken(existing.id);
+        return {
+          order: toPublicOrderResponse(existing, table.number),
+          trackingToken: freshToken,
+        };
       }
     }
     throw err;
@@ -436,5 +486,48 @@ export async function createPublicOrder(
   // below is unchanged; this is purely an additional real-time signal.
   emitOrderEvent(restaurant.id, "order:new", orderWithItems);
 
-  return { order: toPublicOrderResponse(orderWithItems, table.number) };
+  // Save notification and emit notification:new event.
+  try {
+    await createNotification({
+      restaurantId: restaurant.id,
+      orderId: orderWithItems.id,
+      type: "ORDER_NEW",
+      title: "New order received",
+      // The table number is the one resolved server-side from the QR token.
+      message: `Order #${orderWithItems.number} · Table ${table.number} has been placed.`,
+    });
+  } catch (error) {
+    console.error("Failed to create new order notification:", error);
+  }
+
+  return {
+    order: toPublicOrderResponse(orderWithItems, table.number),
+    trackingToken,
+  };
+}
+
+/**
+ * Public order tracking by customer-supplied token.
+ *
+ * The token is a bearer capability: the caller is authorized to read exactly
+ * the order whose stored hash matches. The raw token is hashed here and looked
+ * up by the unique `trackingTokenHash` column, so the database never needs the
+ * raw value. Only public-safe fields are returned via `toPublicOrderResponse`.
+ *
+ * Callers must validate the token format first (see
+ * `validatePublicOrderTrackingToken`); an unknown hash yields a generic 404
+ * identical to a malformed token, avoiding a token-enumeration oracle.
+ */
+export async function getPublicOrderByTrackingToken(
+  rawToken: string,
+): Promise<PublicOrderResponse> {
+  const trackingTokenHash = hashOrderTrackingToken(rawToken);
+  const order = await prisma.order.findUnique({
+    where: { trackingTokenHash },
+    include: { items: true, table: true },
+  });
+  if (!order) {
+    throw new AppError(ORDER_TRACKING_NOT_FOUND_MESSAGE, 404);
+  }
+  return toPublicOrderResponse(order, order.table?.number ?? null);
 }

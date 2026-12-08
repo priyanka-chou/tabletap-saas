@@ -4,6 +4,7 @@ import {
   getPublicMenuHandler,
   getPublicMenuByQrHandler,
   createPublicOrderByQrHandler,
+  trackPublicOrderHandler,
 } from "../controllers/public.controller.js";
 
 const router = Router();
@@ -23,5 +24,9 @@ router.get("/qr/:qrToken/menu", getPublicMenuByQrHandler);
 // POST /api/public/qr/:qrToken/orders — place an order for the table whose
 // QR token was scanned. The restaurant + table come from the token.
 router.post("/qr/:qrToken/orders", createPublicOrderByQrHandler);
+
+// POST /api/public/orders/track — login-free order tracking by customer
+// tracking token (body: { token }). The token is the sole credential.
+router.post("/orders/track", trackPublicOrderHandler);
 
 export default router;

@@ -2,6 +2,15 @@ import { prisma } from "../config/prisma.js";
 import type { Order, Prisma } from "../generated/prisma/client.js";
 
 /**
+ * An order row with its table relation joined (id + human-readable number).
+ * Detail/status call sites use this so they can surface the real table
+ * number without a second query.
+ */
+export type OrderWithTable = Order & {
+  table: { id: string; number: number } | null;
+};
+
+/**
  * Order repository — database operations for the Order and OrderItem models.
  *
  * All queries are scoped by restaurantId. Order creation is a single
@@ -86,7 +95,7 @@ export interface OrderRepository {
   findOrderWithItems(
     restaurantId: string,
     id: string,
-  ): Promise<Order | null>;
+  ): Promise<OrderWithTable | null>;
   create(
     restaurantId: string,
     data: CreateOrderData,
@@ -160,7 +169,7 @@ export class OrderRepositoryImpl implements OrderRepository {
   async findOrderWithItems(
     restaurantId: string,
     id: string,
-  ): Promise<Order | null> {
+  ): Promise<OrderWithTable | null> {
     return prisma.order.findFirst({
       where: { id, restaurantId },
       include: { items: true, table: { select: { id: true, number: true } } },

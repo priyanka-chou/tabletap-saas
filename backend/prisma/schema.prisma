@@ -40,6 +40,12 @@ enum SubscriptionStatus {
   CANCELLED
 }
 
+
+enum NotificationType {
+  ORDER_NEW
+  ORDER_STATUS
+}
+
 // One row per TableTap account. Created when the REGISTRATION OTP is verified
 // (the pending row is promoted into this table inside a transaction).
 model User {
@@ -115,6 +121,7 @@ model Restaurant {
   tables       Table[]
   orders       Order[]
   staff        Staff[]
+ notifications Notification[]
 
   @@map("restaurants")
 }
@@ -264,10 +271,17 @@ model Order {
    * key returns the existing order instead of creating a new one.
    */
   orderKey      String    @unique
+  /**
+   * SHA-256 hex digest of the customer's order-tracking token. The raw token
+   * is returned exactly once (on public order creation) and is never stored.
+   * Nullable so orders created before tracking existed remain untouched.
+   */
+  trackingTokenHash String? @unique @db.VarChar(64)
 
   restaurant Restaurant  @relation(fields: [restaurantId], references: [id])
   table      Table?      @relation(fields: [tableId], references: [id], onDelete: SetNull)
   items      OrderItem[]
+  notifications Notification[]
 
   @@index([restaurantId, placedAt])
   @@index([restaurantId, status])
@@ -290,4 +304,22 @@ model OrderItem {
 
   @@index([orderId])
   @@map("order_items")
+}
+
+model Notification {
+  id           String           @id @default(cuid())
+  restaurantId String
+  orderId      String?
+  type         NotificationType
+  title        String
+  message      String
+  isRead       Boolean          @default(false)
+  createdAt    DateTime         @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  order      Order?     @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([restaurantId, createdAt])
+  @@index([restaurantId, isRead])
+  @@map("notifications")
 }

@@ -7,7 +7,9 @@ import {
 } from "react";
 import {
   ArrowRight,
+  CheckCircle2,
   Loader2,
+  Radar,
   ShoppingBag,
   Sparkles,
   UtensilsCrossed,
@@ -24,10 +26,11 @@ import {
   getPublicMenuByQrToken,
   createPublicOrderByQrToken,
   toPublicMenuApiError,
+  type PublicCreatedOrder,
   type PublicMenuItem,
   type PublicRestaurantInfo,
 } from "../services/publicMenuApi";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 // ── Config ─────────────────────────────────────────────────────────────────
 
@@ -109,7 +112,11 @@ const CustomerMenu = () => {
 
   const [cart, setCart] = useState<Cart>({});
   const [placingOrder, setPlacingOrder] = useState(false);
-  const [orderPlaced, setOrderPlaced] = useState(false);
+  // The most recently created order. `trackingToken` is the bearer capability
+  // for the login-free tracking page; it is kept only in React state and never
+  // logged or written to storage.
+  const [placedOrder, setPlacedOrder] = useState<PublicCreatedOrder | null>(null);
+  const orderPlaced = placedOrder !== null;
   const [orderError, setOrderError] = useState("");
   // Idempotency token, minted once per logical order (on first tap of
   // "Place Order"). Every retry / re-tap in the same session reuses it, so
@@ -211,14 +218,14 @@ const CustomerMenu = () => {
       if (!orderKeyRef.current) {
         orderKeyRef.current = randomOrderKey();
       }
-      await createPublicOrderByQrToken(token, {
+      const created = await createPublicOrderByQrToken(token, {
         items: cartItems.map((item) => ({
           menuItemId: item.id,
           quantity: item.quantity,
         })),
         orderKey: orderKeyRef.current,
       });
-      setOrderPlaced(true);
+      setPlacedOrder(created);
       clearCart();
       orderKeyRef.current = null;
     } catch (err) {
@@ -294,11 +301,37 @@ const CustomerMenu = () => {
               </div>
             </div>
 
-            {orderPlaced && (
-              <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center">
-                <p className="text-sm font-bold text-emerald-700">
-                  Order placed! We&apos;ll bring it to your table shortly.
-                </p>
+            {placedOrder && (
+              <div className="mt-6 overflow-hidden rounded-2xl border border-emerald-200 bg-emerald-50">
+                <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-3">
+                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-500 text-white shadow-sm shadow-emerald-200">
+                      <CheckCircle2 className="h-5 w-5" strokeWidth={1.9} />
+                    </span>
+                    <div>
+                      <p className="text-sm font-extrabold text-emerald-800">
+                        Order placed!
+                      </p>
+                      <p className="mt-0.5 text-sm font-semibold text-emerald-700">
+                        Order #{placedOrder.number}
+                        {placedOrder.tableNumber != null &&
+                          ` · Table ${placedOrder.tableNumber}`}
+                      </p>
+                      <p className="mt-0.5 text-xs text-emerald-700/80">
+                        We&apos;ll bring it right to your table. Follow every
+                        status update live.
+                      </p>
+                    </div>
+                  </div>
+                  <Link
+                    to={`/customer/order/${encodeURIComponent(placedOrder.trackingToken)}`}
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm shadow-emerald-200 transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-300"
+                  >
+                    <Radar className="h-4 w-4" />
+                    Track Your Order
+                    <ArrowRight className="h-4 w-4" />
+                  </Link>
+                </div>
               </div>
             )}
 

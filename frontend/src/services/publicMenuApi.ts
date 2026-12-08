@@ -50,6 +50,40 @@ export interface PublicOrderInput {
   orderKey?: string;
 }
 
+/** One line in the public-safe order/tracking DTO. */
+export interface PublicOrderLineItem {
+  name: string;
+  quantity: number;
+  price: number;
+}
+
+/**
+ * Public-safe order state returned by the tracking endpoint.
+ *
+ * The backend deliberately omits internal identifiers (order id, tableId,
+ * restaurantId), the idempotency key, payment internals, and the token hash.
+ */
+export interface PublicOrderDetails {
+  number: number;
+  status: string;
+  tableNumber: number | null;
+  subtotal: number;
+  tax: number;
+  discount: number;
+  total: number;
+  /** ISO-8601 timestamp from the backend. */
+  placedAt: string;
+  items: PublicOrderLineItem[];
+}
+
+/**
+ * Successful public order creation. `trackingToken` is returned exactly once
+ * and is the bearer capability for the login-free tracking page.
+ */
+export interface PublicCreatedOrder extends PublicOrderDetails {
+  trackingToken: string;
+}
+
 interface SuccessEnvelope<T = unknown> {
   success: boolean;
   message: string;
@@ -110,8 +144,8 @@ export const getPublicMenuByQrToken = async (
 export const createPublicOrderByQrToken = async (
   qrToken: string,
   payload: PublicOrderInput,
-): Promise<unknown> => {
-  const response = await api.post<SuccessEnvelope<unknown>>(
+): Promise<PublicCreatedOrder> => {
+  const response = await api.post<SuccessEnvelope<PublicCreatedOrder>>(
     `/public/qr/${encodeURIComponent(qrToken)}/orders`,
     payload,
   );

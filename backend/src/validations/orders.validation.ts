@@ -1,4 +1,6 @@
 import { ValidationError } from "../middlewares/error.middleware.js";
+import { AppError } from "../error/AppError.js";
+import { isValidOrderTrackingTokenFormat } from "../utils/orderTrackingToken.js";
 
 /**
  * Validation for the Orders module.
@@ -368,6 +370,32 @@ export function validatePublicOrderDiscount(rawDiscount: unknown): number {
     );
   }
   return 0;
+}
+
+/**
+ * The public response for any invalid, malformed, or unknown tracking token.
+ * A single generic message/status prevents an attacker from learning whether
+ * a token ever existed.
+ */
+export const ORDER_TRACKING_NOT_FOUND_MESSAGE =
+  "Order tracking link is invalid or has expired";
+
+/**
+ * Validate the raw customer-supplied tracking token before any database
+ * lookup. The token is a 43-character base64url string (32 random bytes).
+ *
+ * Malformed input deliberately throws a 404 (not a 400): to the customer,
+ * a malformed link and an unknown link are the same failure, and using one
+ * response for both avoids a token-enumeration oracle.
+ *
+ * Throws AppError(404) on any malformed value.
+ */
+export function validatePublicOrderTrackingToken(rawToken: unknown): string {
+  const token = typeof rawToken === "string" ? rawToken.trim() : "";
+  if (!isValidOrderTrackingTokenFormat(token)) {
+    throw new AppError(ORDER_TRACKING_NOT_FOUND_MESSAGE, 404);
+  }
+  return token;
 }
 
 /**

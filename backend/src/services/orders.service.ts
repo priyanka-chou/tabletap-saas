@@ -8,6 +8,7 @@ import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import type { Order } from "../generated/prisma/client.js";
 import { prisma } from "../config/prisma.js";
 import { AppError } from "../error/AppError.js";
+import { createNotification } from "./notification.service.js";
 import {
   assertValidTransition,
   type OrderStatus,
@@ -295,5 +296,25 @@ export async function updateOrderStatus(
     status: updated.status,
   });
 
+  // Save notification after successful status update.
+  try {
+    // Table number comes from the persisted order → table relation (never from
+    // the client). A table-less order falls back to the plain message.
+    const tableNumber = order.table?.number ?? null;
+    await createNotification({
+      restaurantId,
+      orderId: updated.id,
+      type: "ORDER_STATUS",
+      title: "Order status updated",
+      message:
+        tableNumber !== null
+          ? `Order #${updated.number} · Table ${tableNumber} is now ${updated.status}.`
+          : `Order #${updated.number} is now ${updated.status}.`,
+    });
+  } catch (error) {
+    console.error("Failed to create order status notification:", error);
+  }
+
   return updated;
+
 }

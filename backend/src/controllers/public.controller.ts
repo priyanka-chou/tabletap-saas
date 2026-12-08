@@ -4,11 +4,13 @@ import {
   getPublicMenuBySlug,
   getPublicMenuByQrToken,
   createPublicOrder,
+  getPublicOrderByTrackingToken,
 } from "../services/public.service.js";
 import {
   validatePublicOrderItems,
   validatePublicOrderKey,
   validatePublicOrderDiscount,
+  validatePublicOrderTrackingToken,
 } from "../validations/orders.validation.js";
 import { AppError } from "../error/AppError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
@@ -96,6 +98,33 @@ export const createPublicOrderByQrHandler = asyncHandler(
       orderKey,
     });
 
-    successResponse(res, 201, "Order placed successfully", data.order);
+    successResponse(res, 201, "Order placed successfully", {
+      ...data.order,
+      trackingToken: data.trackingToken,
+    });
+  },
+);
+
+// ─── POST /api/public/orders/track ──────────────────────────────────────
+// Body: { token }
+//
+// Login-free order tracking. The token is a high-entropy bearer capability:
+// the caller can read exactly the order it was issued for and nothing else.
+// The token is sent in the body (not the URL) so it does not leak into server
+// access logs. Malformed and unknown tokens both return the same generic 404.
+
+export const trackPublicOrderHandler = asyncHandler(
+  async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
+    const raw = req.body as { token?: unknown } | null | undefined;
+    const token = validatePublicOrderTrackingToken(
+      raw && typeof raw === "object" ? raw.token : undefined,
+    );
+
+    const data = await getPublicOrderByTrackingToken(token);
+
+    // Never let a shared cache or browser proxy store a personal order state
+    // or associate it with the tracking link.
+    res.setHeader("Cache-Control", "no-store");
+    successResponse(res, 200, "Order tracking fetched successfully", data);
   },
 );

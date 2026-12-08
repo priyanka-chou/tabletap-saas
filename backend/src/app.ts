@@ -15,6 +15,7 @@ import reportsRouter from "./routes/reports.routes.js";
 import dashboardRouter from "./routes/dashboard.routes.js";
 import publicRouter from "./routes/public.routes.js";
 import adminRouter from "./routes/admin.routes.js";
+import notificationsRouter from "./routes/notifications.routes.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
 
 const app = express();
@@ -63,6 +64,7 @@ app.use("/api/orders", ordersRouter);
 app.use("/api/staff", staffRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/dashboard", dashboardRouter);
+app.use("/api/notifications", notificationsRouter);
 // Super-admin panel (restaurants + subscriptions + platform activity).
 // Requires the ADMIN_EMAIL env var to identify the operator; see
 // `middlewares/requireSuperAdmin.ts`. Without it, every admin endpoint
@@ -87,6 +89,22 @@ app.use(
     message: {
       success: false,
       message: "Too many order attempts. Please try again shortly.",
+    },
+  }),
+);
+// Dedicated limiter for login-free order tracking. The endpoint is a
+// bearer-token lookup, so throttle per IP to stop scripts from brute-forcing
+// tokens or hammering the database. Registered before the public router.
+app.use(
+  "/api/public/orders/track",
+  rateLimit({
+    windowMs: 60 * 1000, // 1 minute
+    limit: 30, // 30 tracking lookups per IP per minute
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    message: {
+      success: false,
+      message: "Too many tracking requests. Please try again shortly.",
     },
   }),
 );

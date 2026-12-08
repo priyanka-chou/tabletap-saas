@@ -18,6 +18,7 @@ import ReportsPage from "./pages/ReportsPage";
 import BillingPage from "./pages/BillingPage";
 import SettingsPage from "./pages/SettingsPage";
 import CustomerMenu from "./pages/CustomerMenu";
+import CustomerOrderTracking from "./pages/CustomerOrderTracking";
 import AdminDashboard from "./pages/AdminDashboard";
 import ProtectedRoute from "./components/ProtectedRoute";
 
@@ -60,6 +61,10 @@ const App = () => (
       </Route>
 
       <Route path="/customer/menu" element={<CustomerMenu />} />
+      <Route
+        path="/customer/order/:token"
+        element={<CustomerOrderTracking />}
+      />
       <Route path="/admin/dashboard" element={<AdminDashboard />} />
       <Route path="*" element={<LandingPage />} />
     </Routes>
