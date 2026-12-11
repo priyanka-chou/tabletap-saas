@@ -1,11 +1,12 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { Clock3, Flame, Loader2, Timer } from "lucide-react";
 import {
-  getOrders,
+  getOrdersPage,
   updateOrderStatus,
   toOrdersApiError,
   type Order,
@@ -27,6 +28,25 @@ const COLUMNS: { status: KitchenStatus; accent: string; label: string }[] = [
   { status: "Completed", accent: "bg-slate-400", label: "Completed" },
 ];
 
+/** Orders per status column (backend-paginated via GET /orders). */
+const PAGE_SIZE = 10;
+
+interface ColumnState {
+  orders: Order[];
+  page: number;
+  total: number;
+  totalPages: number;
+  loading: boolean;
+}
+
+const emptyColumn = (): ColumnState => ({
+  orders: [],
+  page: 1,
+  total: 0,
+  totalPages: 1,
+  loading: true,
+});
+
 const formatTime = (iso: string): string => {
   try {
     return new Date(iso).toLocaleTimeString("en-IN", {
@@ -41,8 +61,12 @@ const formatTime = (iso: string): string => {
 // ── Page ──────────────────────────────────────────────────────────────────
 
 const KitchenPage = () => {
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [columns, setColumns] = useState<Record<KitchenStatus, ColumnState>>(() =>
+    Object.fromEntries(COLUMNS.map((c) => [c.status, emptyColumn()])) as Record<
+      KitchenStatus,
+      ColumnState
+    >,
+  );
   const [pageError, setPageError] = useState("");
   const [advancing, setAdvancing] = useState<string | null>(null);
   // Payment method + status recorded when an order is advanced to
@@ -52,47 +76,106 @@ const KitchenPage = () => {
   const [paymentMethod, setPaymentMethod] = useState("");
   const [paymentStatus, setPaymentStatus] = useState("");
 
-  const fetchOrders = useCallback(() => {
-    setLoading(true);
-    setPageError("");
-    // Kitchen shows all orders that are still in the active pipeline plus
-    // recent completed ones. We fetch the most recent orders and let the
-    // UI group them by status.
-    getOrders({ limit: 50 })
-      .then((data) => {
-        setOrders(
-          data.filter((o) => o.status !== "Cancelled"),
-        );
-      })
-      .catch((err) => setPageError(toOrdersApiError(err).message))
-      .finally(() => setLoading(false));
+  // Latest requested page per column + a mirror of column state for socket
+  // handlers (registered once), and per-column request sequences so a slow
+  // earlier response can never overwrite a newer one.
+  const pagesRef = useRef<Record<KitchenStatus, number>>(
+    Object.fromEntries(COLUMNS.map((c) => [c.status, 1])) as Record<KitchenStatus, number>,
+  );
+  const columnsRef = useRef(columns);
+  const fetchSeqRef = useRef<Partial<Record<KitchenStatus, number>>>({});
+  useEffect(() => {
+    columnsRef.current = columns;
+  }, [columns]);
+
+  /**
+   * Fetch one status column's current page from the backend (server-side
+   * pagination — never the full history). If the requested page fell
+   * beyond the end (orders moved/cancelled since), clamp to the last
+   * page and fetch that instead, so a column never strands on an
+   * invalid empty page while orders exist.
+   */
+  const fetchColumn = useCallback(async (status: KitchenStatus, page: number) => {
+    const seq = (fetchSeqRef.current[status] ?? 0) + 1;
+    fetchSeqRef.current[status] = seq;
+    setColumns((prev) => ({ ...prev, [status]: { ...prev[status], loading: true } }));
+    try {
+      let data = await getOrdersPage({ status, page, pageSize: PAGE_SIZE });
+      if (data.pagination.total > 0 && page > data.pagination.totalPages) {
+        data = await getOrdersPage({
+          status,
+          page: data.pagination.totalPages,
+          pageSize: PAGE_SIZE,
+        });
+      }
+      if (fetchSeqRef.current[status] !== seq) return;
+      pagesRef.current[status] = data.pagination.page;
+      setColumns((prev) => ({
+        ...prev,
+        [status]: {
+          orders: data.orders.filter((o) => o.status !== "Cancelled"),
+          page: data.pagination.page,
+          total: data.pagination.total,
+          totalPages: data.pagination.totalPages,
+          loading: false,
+        },
+      }));
+    } catch (err) {
+      if (fetchSeqRef.current[status] !== seq) return;
+      setColumns((prev) => ({ ...prev, [status]: { ...prev[status], loading: false } }));
+      setPageError(toOrdersApiError(err).message);
+    }
   }, []);
 
+  const fetchAllColumns = useCallback(
+    async (statuses: KitchenStatus[] = COLUMNS.map((c) => c.status)) => {
+      await Promise.all(statuses.map((s) => fetchColumn(s, pagesRef.current[s])));
+    },
+    [fetchColumn],
+  );
+
+  const changePage = useCallback(
+    (status: KitchenStatus, page: number) => {
+      const totalPages = columnsRef.current[status].totalPages;
+      const target = Math.min(Math.max(1, page), Math.max(1, totalPages));
+      pagesRef.current[status] = target;
+      void fetchColumn(status, target);
+    },
+    [fetchColumn],
+  );
+
   useEffect(() => {
-    fetchOrders();
-  }, [fetchOrders]);
+    void fetchAllColumns();
+  }, [fetchAllColumns]);
 
   // ── Real-time updates ─────────────────────────────────────────────────
-  // REST (fetchOrders) remains the source of truth on mount; the socket
-  // layer applies live deltas afterwards. The board groups by `status`,
-  // so a status event moves an order between columns automatically.
+  // REST remains the source of truth: socket events trigger a refetch of
+  // the affected column(s) at their current pages, so pagination, totals,
+  // and clamping always reflect the server's slices (no client-side
+  // splicing that could duplicate orders across pages).
   useEffect(() => {
     const socket = getSocket();
 
-    const onNewOrder = (order: Order) => {
-      // Kitchen hides Cancelled orders; a fresh order is "New", so it
-      // belongs on the board. Guard against duplicates.
-      setOrders((prev) =>
-        prev.some((o) => o.id === order.id) ? prev : [order, ...prev],
+    const refreshForOrder = (orderId: string, destStatus?: string) => {
+      const current = columnsRef.current;
+      const source = COLUMNS.map((c) => c.status).find((s) =>
+        current[s].orders.some((o) => o.id === orderId),
       );
+      const targets = new Set<KitchenStatus>();
+      if (source) targets.add(source);
+      if (destStatus && COLUMNS.some((c) => c.status === destStatus)) {
+        targets.add(destStatus as KitchenStatus);
+      }
+      if (targets.size === 0) targets.add("New");
+      void fetchAllColumns([...targets]);
+    };
+
+    const onNewOrder = (order: Order) => {
+      if (order?.status === "New") void fetchColumn("New", pagesRef.current.New);
     };
 
     const onStatus = (payload: { orderId: string; status: OrderStatus }) => {
-      setOrders((prev) =>
-        prev.map((o) =>
-          o.id === payload.orderId ? { ...o, status: payload.status } : o,
-        ),
-      );
+      refreshForOrder(payload.orderId, payload.status);
     };
 
     socket.on("order:new", onNewOrder);
@@ -102,7 +185,7 @@ const KitchenPage = () => {
       socket.off("order:new", onNewOrder);
       socket.off("order:status", onStatus);
     };
-  }, []);
+  }, [fetchAllColumns, fetchColumn]);
 
   /**
    * Advance an order to the next status in the kitchen workflow.
@@ -129,17 +212,14 @@ const KitchenPage = () => {
         next === "Completed"
           ? { paymentMethod, paymentStatus: paymentStatus || "Paid" }
           : undefined;
-      const updated = await updateOrderStatus(order.id, next, extra);
-      // Guard against a sparse response (missing items/table) that would
-      // otherwise crash the card render and blank the screen.
-      if (!updated || !Array.isArray(updated.items) || !updated.table) {
-        // Fall back to a full re-fetch so the board always has complete rows.
-        fetchOrders();
-        return;
-      }
-      setOrders((prev) =>
-        prev.map((o) => (o.id === order.id ? updated : o)),
-      );
+      await updateOrderStatus(order.id, next, extra);
+      // Refetch the source and destination columns at their current pages
+      // (with clamping) so counts, slices, and totals stay consistent —
+      // never splice the response into a paginated slice client-side.
+      await Promise.all([
+        fetchColumn(current as KitchenStatus, pagesRef.current[current as KitchenStatus]),
+        fetchColumn(next as KitchenStatus, pagesRef.current[next as KitchenStatus]),
+      ]);
       // Reset the payment fields after a successful completion so the
       // next order the kitchen advances starts clean.
       if (next === "Completed") {
@@ -187,7 +267,7 @@ const KitchenPage = () => {
           <span>{pageError}</span>
           <button
             type="button"
-            onClick={fetchOrders}
+            onClick={() => void fetchAllColumns()}
             className="rounded-lg bg-red-600 px-3 py-1 text-xs font-bold text-white hover:bg-red-700"
           >
             Retry
@@ -198,12 +278,10 @@ const KitchenPage = () => {
       {/* KDS columns */}
       <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {COLUMNS.map(({ status, accent, label }) => {
-          // Each order belongs to exactly one column — the column that
-          // matches its current status. No collapse of Served into
-          // Completed; the two are distinct pipeline stages.
-          const columnOrders = orders.filter(
-            (order) => order.status === status,
-          );
+          // Each column shows one server-paginated slice for its status.
+          // No collapse of Served into Completed; distinct stages.
+          const column = columns[status];
+          const columnOrders = column.orders;
 
           return (
             <section
@@ -218,14 +296,14 @@ const KitchenPage = () => {
                 <span className="text-sm font-extrabold uppercase tracking-wider">
                   {label}
                 </span>
-                <span className="grid h-6 w-6 place-items-center rounded-full bg-white/20 text-xs font-bold">
-                  {columnOrders.length}
+                <span className="grid h-6 min-w-6 place-items-center rounded-full bg-white/20 px-1 text-xs font-bold">
+                  {column.total}
                 </span>
               </div>
 
               {/* Cards */}
               <div className="flex-1 space-y-3 p-3">
-                {loading ? (
+                {column.loading && columnOrders.length === 0 ? (
                   <div className="flex items-center justify-center py-6">
                     <Loader2 className="h-5 w-5 animate-spin text-orange-400" />
                   </div>
@@ -321,6 +399,33 @@ const KitchenPage = () => {
                     </article>
                   ))
                 )}
+              </div>
+
+              {/* Per-column pagination */}
+              <div className="mt-auto flex items-center justify-between gap-2 border-t border-orange-50 px-3 py-2">
+                <button
+                  type="button"
+                  aria-label={`Previous ${label} page`}
+                  disabled={column.page <= 1 || column.loading}
+                  onClick={() => changePage(status, column.page - 1)}
+                  className="rounded-lg border border-orange-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 transition hover:bg-orange-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Prev
+                </button>
+                <span className="text-center text-[11px] font-semibold text-slate-500">
+                  {column.total} order{column.total === 1 ? "" : "s"} · Page{" "}
+                  {column.page} of {column.totalPages}
+                  {column.loading && columnOrders.length > 0 ? " · Loading…" : ""}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Next ${label} page`}
+                  disabled={column.page >= column.totalPages || column.loading}
+                  onClick={() => changePage(status, column.page + 1)}
+                  className="rounded-lg border border-orange-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 transition hover:bg-orange-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Next
+                </button>
               </div>
             </section>
           );
