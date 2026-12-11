@@ -66,6 +66,7 @@ export async function getReports(
     prisma.order.count({
       where: {
         restaurantId,
+        status: { not: "Cancelled" },
         placedAt: { gte: from, lte: to },
       },
     }),
@@ -181,11 +182,13 @@ export async function getReports(
     orderBy: { _sum: { quantity: "desc" } },
   });
 
-  // Per-table usage: count orders per table in the range.
+  // Per-table usage: count orders per table in the range
+  // (non-cancelled, consistent with the summary counts above).
   const tableRows = await prisma.order.groupBy({
     by: ["tableId"],
     where: {
       restaurantId,
+      status: { not: "Cancelled" },
       placedAt: { gte: from, lte: to },
     },
     _count: { _all: true },
