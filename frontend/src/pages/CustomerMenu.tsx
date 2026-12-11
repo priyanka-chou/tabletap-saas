@@ -30,6 +30,11 @@ import {
   type PublicMenuItem,
   type PublicRestaurantInfo,
 } from "../services/publicMenuApi";
+import {
+  getLatestCustomerOrder,
+  recordCustomerOrder,
+  type StoredCustomerOrderTrack,
+} from "../services/customerOrderTracking";
 import { Link, useSearchParams } from "react-router-dom";
 
 // ── Config ─────────────────────────────────────────────────────────────────
@@ -112,11 +117,26 @@ const CustomerMenu = () => {
 
   const [cart, setCart] = useState<Cart>({});
   const [placingOrder, setPlacingOrder] = useState(false);
-  // The most recently created order. `trackingToken` is the bearer capability
-  // for the login-free tracking page; it is kept only in React state and never
-  // logged or written to storage.
+  // The most recently created order in this session. `trackingToken` is the
+  // bearer capability for the login-free tracking page; on success it is also
+  // persisted (per QR token) via customerOrderTracking so the customer can
+  // reopen tracking after Back navigation / refresh — React state alone is
+  // lost whenever this page remounts.
   const [placedOrder, setPlacedOrder] = useState<PublicCreatedOrder | null>(null);
+  // Latest order previously placed from this same QR code on this device.
+  const [storedOrder, setStoredOrder] = useState<StoredCustomerOrderTrack | null>(
+    () => (token ? getLatestCustomerOrder(token) : null),
+  );
   const orderPlaced = placedOrder !== null;
+  // The order the tracking banner should point at: the just-placed order in
+  // this session, otherwise the latest persisted one for this QR code.
+  const activeTracking = placedOrder
+    ? {
+        trackingToken: placedOrder.trackingToken,
+        number: placedOrder.number,
+        tableNumber: placedOrder.tableNumber,
+      }
+    : storedOrder;
   const [orderError, setOrderError] = useState("");
   // Idempotency token, minted once per logical order (on first tap of
   // "Place Order"). Every retry / re-tap in the same session reuses it, so
@@ -226,6 +246,16 @@ const CustomerMenu = () => {
         orderKey: orderKeyRef.current,
       });
       setPlacedOrder(created);
+      // Persist the tracking link against this table's QR token so it
+      // survives Back navigation and refresh (separate orders coexist;
+      // a retry that rotated the token replaces the same number's record).
+      const stored = recordCustomerOrder(token, {
+        trackingToken: created.trackingToken,
+        number: created.number,
+        tableNumber: created.tableNumber,
+        placedAt: Date.now(),
+      });
+      if (stored) setStoredOrder(stored);
       clearCart();
       orderKeyRef.current = null;
     } catch (err) {
@@ -301,7 +331,7 @@ const CustomerMenu = () => {
               </div>
             </div>
 
-            {placedOrder && (
+            {activeTracking && (
               <div className="mt-6 overflow-hidden rounded-2xl border border-emerald-200 bg-emerald-50">
                 <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-start gap-3">
@@ -310,12 +340,12 @@ const CustomerMenu = () => {
                     </span>
                     <div>
                       <p className="text-sm font-extrabold text-emerald-800">
-                        Order placed!
+                        {placedOrder ? "Order placed!" : "Your order"}
                       </p>
                       <p className="mt-0.5 text-sm font-semibold text-emerald-700">
-                        Order #{placedOrder.number}
-                        {placedOrder.tableNumber != null &&
-                          ` · Table ${placedOrder.tableNumber}`}
+                        Order #{activeTracking.number}
+                        {activeTracking.tableNumber != null &&
+                          ` · Table ${activeTracking.tableNumber}`}
                       </p>
                       <p className="mt-0.5 text-xs text-emerald-700/80">
                         We&apos;ll bring it right to your table. Follow every
@@ -324,7 +354,7 @@ const CustomerMenu = () => {
                     </div>
                   </div>
                   <Link
-                    to={`/customer/order/${encodeURIComponent(placedOrder.trackingToken)}`}
+                    to={`/customer/order/${encodeURIComponent(activeTracking.trackingToken)}`}
                     className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm shadow-emerald-200 transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-300"
                   >
                     <Radar className="h-4 w-4" />

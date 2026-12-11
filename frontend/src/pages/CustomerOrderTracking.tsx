@@ -29,6 +29,7 @@ import {
   trackPublicOrder,
   type OrderTrackingStatus,
 } from "../services/orderTrackingApi";
+import { removeCustomerOrderByToken } from "../services/customerOrderTracking";
 
 // ── Constants ─────────────────────────────────────────────────────────────
 
@@ -313,7 +314,10 @@ const CustomerOrderTracking = () => {
     } catch (err) {
       const info = toOrderTrackingApiError(err);
       if (info.status === 404) {
-        // Unknown or rotated token: the link is gone for good.
+        // Unknown or rotated token: the link is gone for good. Prune just
+        // this token from the device's stored tracking records (other
+        // orders' links stay) so the menu stops pointing here.
+        removeCustomerOrderByToken(trackingToken);
         orderRef.current = null;
         setOrder(null);
         setInvalid(true);
