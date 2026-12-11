@@ -13,6 +13,7 @@ import {
   ShoppingBag,
   Sparkles,
   UtensilsCrossed,
+  X,
 } from "lucide-react";
 import {
   CartSummary,
@@ -35,6 +36,7 @@ import {
   recordCustomerOrder,
   type StoredCustomerOrderTrack,
 } from "../services/customerOrderTracking";
+import { loadCart, saveCart } from "../services/customerCartStorage";
 import { Link, useSearchParams } from "react-router-dom";
 
 // ── Config ─────────────────────────────────────────────────────────────────
@@ -115,7 +117,12 @@ const CustomerMenu = () => {
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
 
-  const [cart, setCart] = useState<Cart>({});
+  // Cart restored per QR token on mount, so it survives Back navigation
+  // from tracking and page refresh; persisted on every change below and
+  // cleared only via clearCart() after a successful order (a failed
+  // placement leaves state + storage untouched for retry).
+  const [cart, setCart] = useState<Cart>(() => (token ? loadCart(token) : {}));
+  const [cartOpen, setCartOpen] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
   // The most recently created order in this session. `trackingToken` is the
   // bearer capability for the login-free tracking page; on success it is also
@@ -175,6 +182,12 @@ const CustomerMenu = () => {
     fetchMenu();
   }, [fetchMenu]);
 
+  // Persist cart changes against this table's QR token (cleared entry when
+  // the cart empties — including the clearCart() after a successful order).
+  useEffect(() => {
+    if (token) saveCart(token, cart);
+  }, [cart, token]);
+
   const increaseQuantity = (id: string) =>
     setCart((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
 
@@ -191,6 +204,13 @@ const CustomerMenu = () => {
     });
 
   const clearCart = () => setCart({});
+
+  const removeFromCart = (id: string) =>
+    setCart((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
 
   const allItems = useMemo(
     () =>
@@ -386,7 +406,7 @@ const CustomerMenu = () => {
                 ))}
               </div>
 
-              <aside className="lg:sticky lg:top-6" aria-label="Order summary">
+              <aside className="hidden lg:block lg:sticky lg:top-6" aria-label="Order summary">
                 <CartSummary
                   items={cartItems}
                   subtotal={subtotal}
@@ -394,16 +414,58 @@ const CustomerMenu = () => {
                   total={total}
                   onIncrease={increaseQuantity}
                   onDecrease={decreaseQuantity}
+                  onRemove={removeFromCart}
                   onClear={clearCart}
                   onPlaceOrder={handlePlaceOrder}
                   placingOrder={placingOrder}
                   tableNumber={tableNumber != null ? String(tableNumber) : undefined}
+                  taxRate={taxRate}
                 />
               </aside>
             </div>
           </>
         )}
       </main>
+
+      {/* Mobile cart review drawer: the sticky summary aside is desktop-only,
+          so small screens review/edit the same cart here before ordering. */}
+      {cartOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center lg:hidden">
+          <button
+            type="button"
+            aria-label="Close cart"
+            onClick={() => setCartOpen(false)}
+            className="absolute inset-0 bg-slate-900/40"
+          />
+          <div className="relative max-h-[85vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-[#fffaf5] p-4 shadow-xl sm:rounded-3xl">
+            <button
+              type="button"
+              aria-label="Close cart"
+              onClick={() => setCartOpen(false)}
+              className="absolute right-4 top-4 z-10 grid h-8 w-8 place-items-center rounded-full bg-white text-slate-500 shadow-sm transition hover:text-orange-600"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <CartSummary
+              items={cartItems}
+              subtotal={subtotal}
+              tax={tax}
+              total={total}
+              onIncrease={increaseQuantity}
+              onDecrease={decreaseQuantity}
+              onRemove={removeFromCart}
+              onClear={clearCart}
+              onPlaceOrder={() => {
+                setCartOpen(false);
+                void handlePlaceOrder();
+              }}
+              placingOrder={placingOrder}
+              tableNumber={tableNumber != null ? String(tableNumber) : undefined}
+              taxRate={taxRate}
+            />
+          </div>
+        </div>
+      )}
 
       {itemCount > 0 && !orderPlaced && (
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white/95 px-4 py-3 shadow-[0_-8px_24px_rgba(249,115,22,0.08)] backdrop-blur lg:hidden">
@@ -424,6 +486,13 @@ const CustomerMenu = () => {
                 </p>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className="inline-flex shrink-0 items-center justify-center rounded-xl border border-orange-200 bg-white px-4 py-3 text-sm font-extrabold text-orange-600 shadow-sm transition hover:bg-orange-50"
+            >
+              View cart
+            </button>
             <button
               type="button"
               onClick={handlePlaceOrder}

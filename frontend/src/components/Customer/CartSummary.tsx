@@ -17,10 +17,13 @@ type CartSummaryProps = {
   total: number;
   onIncrease: (id: string) => void;
   onDecrease: (id: string) => void;
+  onRemove?: (id: string) => void;
   onClear: () => void;
   onPlaceOrder?: () => void;
   placingOrder?: boolean;
   tableNumber?: string;
+  /** Restaurant tax rate as a fraction (0.05 = 5%); labels the tax row. */
+  taxRate?: number;
 };
 
 const CartSummary = ({
@@ -30,10 +33,12 @@ const CartSummary = ({
   total,
   onIncrease,
   onDecrease,
+  onRemove,
   onClear,
   onPlaceOrder,
   placingOrder = false,
   tableNumber,
+  taxRate,
 }: CartSummaryProps) => {
   const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
 
@@ -137,6 +142,17 @@ const CartSummary = ({
               <span className="w-16 shrink-0 text-right text-sm font-extrabold text-slate-900">
                 {formatPrice(item.price * item.quantity)}
               </span>
+
+              {onRemove && (
+                <button
+                  type="button"
+                  onClick={() => onRemove(item.id)}
+                  aria-label={`Remove ${item.name} from cart`}
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-slate-400 transition hover:bg-red-50 hover:text-red-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -150,7 +166,12 @@ const CartSummary = ({
           </span>
         </div>
         <div className="flex items-center justify-between text-sm text-slate-500">
-          <span>Taxes &amp; fees (5%)</span>
+          <span>
+            Taxes &amp; fees
+            {taxRate != null && taxRate > 0
+              ? ` (${Math.round(taxRate * 100)}%)`
+              : ""}
+          </span>
           <span className="font-semibold text-slate-700">
             {formatPrice(tax)}
           </span>

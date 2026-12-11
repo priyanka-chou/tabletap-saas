@@ -5,6 +5,8 @@ import {
   getPublicMenuByQrToken,
   createPublicOrder,
   getPublicOrderByTrackingToken,
+  cancelPublicOrderByTrackingToken,
+  cancelPublicOrderItemByTrackingToken,
 } from "../services/public.service.js";
 import {
   validatePublicOrderItems,
@@ -126,5 +128,55 @@ export const trackPublicOrderHandler = asyncHandler(
     // or associate it with the tracking link.
     res.setHeader("Cache-Control", "no-store");
     successResponse(res, 200, "Order tracking fetched successfully", data);
+  },
+);
+
+// ─── POST /api/public/orders/cancel ───────────────────────────────────────
+// Body: { token }
+//
+// Customer cancellation of their own order, authorized by the same bearer
+// tracking token as the tracking endpoint. Only orders still in "New" can
+// be cancelled; the service enforces that atomically (409 otherwise), so a
+// concurrent kitchen status change cannot be bypassed.
+
+export const cancelPublicOrderHandler = asyncHandler(
+  async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
+    const raw = req.body as { token?: unknown } | null | undefined;
+    const token = validatePublicOrderTrackingToken(
+      raw && typeof raw === "object" ? raw.token : undefined,
+    );
+
+    const data = await cancelPublicOrderByTrackingToken(token);
+
+    res.setHeader("Cache-Control", "no-store");
+    successResponse(res, 200, "Order cancelled successfully", data);
+  },
+);
+
+// ─── POST /api/public/orders/cancel-item ──────────────────────────────────
+// Body: { token, itemId }
+//
+// Customer cancellation of ONE line item, authorized by the same bearer
+// tracking token. Only allowed while the parent order is still "New" and
+// the item is still Active (enforced atomically in the service).
+
+export const cancelPublicOrderItemHandler = asyncHandler(
+  async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
+    const raw = req.body as { token?: unknown; itemId?: unknown } | null | undefined;
+    const token = validatePublicOrderTrackingToken(
+      raw && typeof raw === "object" ? raw.token : undefined,
+    );
+    const itemId =
+      raw && typeof raw === "object" && typeof raw.itemId === "string"
+        ? raw.itemId.trim()
+        : "";
+    if (!itemId) {
+      throw new AppError("itemId is required", 400);
+    }
+
+    const data = await cancelPublicOrderItemByTrackingToken(token, itemId);
+
+    res.setHeader("Cache-Control", "no-store");
+    successResponse(res, 200, "Item cancelled successfully", data);
   },
 );

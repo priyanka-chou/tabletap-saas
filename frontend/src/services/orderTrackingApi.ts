@@ -62,3 +62,35 @@ export const trackPublicOrder = async (
   );
   return response.data.data;
 };
+
+/**
+ * Cancel the order identified by its tracking token (same bearer
+ * capability as tracking). The backend only allows this while the order
+ * is still "New" and enforces it atomically; later statuses return 409.
+ */
+export const cancelPublicOrder = async (
+  token: string,
+): Promise<PublicOrderDetails> => {
+  const response = await api.post<SuccessEnvelope<PublicOrderDetails>>(
+    "/public/orders/cancel",
+    { token },
+  );
+  return response.data.data;
+};
+
+/**
+ * Cancel ONE line item of the tracked order (same bearer token as above).
+ * Only allowed while the parent order is still "New"; the backend
+ * recomputes totals from the remaining active items and returns the
+ * updated order (status "Cancelled" when every item is cancelled).
+ */
+export const cancelPublicOrderItem = async (
+  token: string,
+  itemId: string,
+): Promise<PublicOrderDetails> => {
+  const response = await api.post<SuccessEnvelope<PublicOrderDetails>>(
+    "/public/orders/cancel-item",
+    { token, itemId },
+  );
+  return response.data.data;
+};

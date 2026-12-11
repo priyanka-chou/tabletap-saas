@@ -178,12 +178,25 @@ const KitchenPage = () => {
       refreshForOrder(payload.orderId, payload.status);
     };
 
+    // A customer cancelled one line item (full updated order payload):
+    // refresh its column — fetchColumn also clamps if the parent order
+    // flipped to Cancelled and left the column.
+    const onItemCancelled = (order: Order) => {
+      if (!order || !Array.isArray(order.items)) {
+        void fetchAllColumns();
+        return;
+      }
+      refreshForOrder(order.id, order.status);
+    };
+
     socket.on("order:new", onNewOrder);
     socket.on("order:status", onStatus);
+    socket.on("order:item-cancelled", onItemCancelled);
 
     return () => {
       socket.off("order:new", onNewOrder);
       socket.off("order:status", onStatus);
+      socket.off("order:item-cancelled", onItemCancelled);
     };
   }, [fetchAllColumns, fetchColumn]);
 

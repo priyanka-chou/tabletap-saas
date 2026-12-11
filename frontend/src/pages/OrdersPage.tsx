@@ -6,6 +6,7 @@ import {
   type FormEvent,
 } from "react";
 import {
+  AlertCircle,
   ChevronDown,
   ChevronUp,
   Clock3,
@@ -19,6 +20,7 @@ import type { MouseEvent } from "react";
 import {
   getOrdersPage,
   createOrder,
+  updateOrderStatus,
   toOrdersApiError,
   type Order,
   type OrderStatus,
@@ -30,6 +32,7 @@ import { getMenuItems, type MenuItem } from "../services/menuApi";
 import { getSocket } from "../services/socket";
 import OrderReceipt from "../components/Restaurant/OrderReceipt";
 import useAuthUser from "../hooks/useAuthUser";
+import Toast from "../components/ui/Toast";
 
 // Reusable print helpers shared with the receipt. The receipt is rendered
 // inside an element tagged `.no-print`; @media print rules (in index.css)
@@ -58,6 +61,17 @@ const STATUS_STYLES: Record<OrderStatus, string> = {
   Completed: "bg-slate-100 text-slate-600",
   Cancelled: "bg-red-50 text-red-700",
 };
+
+/** Statuses from which the restaurant may cancel/reject the order. */
+const CANCELLABLE_STATUSES: OrderStatus[] = [
+  "New",
+  "Preparing",
+  "Ready",
+  "Served",
+];
+
+const cancelLabelFor = (status: OrderStatus) =>
+  status === "New" ? "Reject order" : "Cancel order";
 
 const formatInr = (n: number) =>
   new Intl.NumberFormat("en-IN", {
@@ -129,6 +143,25 @@ const OrdersPage = () => {
   // logical "New Order". Reset to null on successful creation so the next
   // modal-open gets a fresh key.
   const orderKeyRef = useRef<string | null>(null);
+
+  // Confirmation dialog for reject/cancel actions.
+  const [confirmOrder, setConfirmOrder] = useState<{
+    id: string;
+    number: number;
+    action: "reject" | "cancel";
+  } | null>(null);
+
+  // Per-order rejection/cancellation in-flight ids. Prevents duplicate
+  // submissions when a staff member taps the same action twice.
+  const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set());
+
+  // Transient success/error toast.
+  const [toast, setToast] = useState<{
+    message: string;
+    type: "success" | "error";
+  } | null>(null);
+
+  const isCancelling = (id: string) => cancellingIds.has(id);
 
   const fetchOrders = useCallback(() => {
     setLoading(true);
@@ -280,6 +313,57 @@ const OrdersPage = () => {
     }
   };
 
+  // ── Reject / cancel ───────────────────────────────────────────────
+  // Rejection (a "New" order) and cancellation (any non-terminal order) both
+  // move the order to "Cancelled" via the existing PATCH /orders/:id/status
+  // endpoint. A confirmation dialog guards against accidental taps; a
+  // per-order in-flight flag prevents duplicate submissions.
+
+  const requestCancel = (order: Order) => {
+    if (!CANCELLABLE_STATUSES.includes(order.status)) return;
+    setConfirmOrder({
+      id: order.id,
+      number: order.number,
+      action: order.status === "New" ? "reject" : "cancel",
+    });
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!confirmOrder) return;
+    const { id, action } = confirmOrder;
+
+    setCancellingIds(prev => new Set([...prev, id]));
+    setConfirmOrder(null);
+    try {
+      await updateOrderStatus(id, "Cancelled");
+
+      // Optimistic update — the socket "order:status" event will arrive
+      // shortly and set the same value, so this is idempotent.
+      setOrders(prev =>
+        prev.map(o => (o.id === id ? { ...o, status: "Cancelled" } : o)),
+      );
+
+      setToast({
+        message: action === "reject" ? "Order rejected." : "Order cancelled.",
+        type: "success",
+      });
+      setTimeout(() => setToast(null), 4000);
+    } catch (err) {
+      setToast({ message: toOrdersApiError(err).message, type: "error" });
+      setTimeout(() => setToast(null), 4000);
+    } finally {
+      setCancellingIds(prev => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+
+  const dismissConfirm = () => setConfirmOrder(null);
+
+  const dismissToast = () => setToast(null);
+
   return (
     <>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -320,6 +404,65 @@ const OrdersPage = () => {
           >
             Retry
           </button>
+        </div>
+      )}
+
+      {toast && (
+        <div className="mt-4">
+          <Toast message={toast.message} type={toast.type} onClose={dismissToast} />
+        </div>
+      )}
+
+      {/* Confirm reject / cancel */}
+      {confirmOrder && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm order action"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            onClick={dismissConfirm}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="mx-0.5 h-6 w-6 text-red-600 shrink-0" />
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {confirmOrder.action === "reject"
+                    ? "Reject this order?"
+                    : "Cancel this order?"}
+                </h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  This will move order #{confirmOrder.number} to
+                  Cancelled and cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="mt-6 flex gap-3">
+              <button
+                type="button"
+                onClick={dismissConfirm}
+                className="flex-1 rounded-xl border border-orange-200 bg-white py-2.5 text-sm font-bold text-slate-700 transition hover:bg-orange-50 disabled:opacity-50"
+              >
+                No, keep it
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCancel}
+                disabled={isCancelling(confirmOrder.id)}
+                className="flex-1 rounded-xl bg-red-600 py-2.5 text-sm font-bold text-white shadow-lg shadow-red-200 transition hover:bg-red-700 disabled:opacity-50"
+              >
+                {isCancelling(confirmOrder.id) ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  confirmOrder.action === "reject" ? "Yes, reject" : "Yes, cancel"
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -438,6 +581,21 @@ const OrdersPage = () => {
                     <span className="h-1.5 w-1.5 rounded-full bg-current" />
                     {order.status}
                   </span>
+
+                  {CANCELLABLE_STATUSES.includes(order.status) ? (
+                    isCancelling(order.id) ? (
+                      <Loader2 className="h-3 w-3 animate-spin text-red-600" />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => requestCancel(order)}
+                        aria-label={cancelLabelFor(order.status)}
+                        className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                      >
+                        {order.status === "New" ? "Reject" : "Cancel"}
+                      </button>
+                    )
+                  ) : null}
 
                   <span className="inline-flex items-center gap-1.5 text-xs text-slate-400">
                     <Clock3 className="h-3.5 w-3.5" />

@@ -375,3 +375,80 @@ test("restaurant A receives its own event; restaurant B does not", async () => {
     "restaurant B must not receive restaurant A's order:new, got: " + JSON.stringify(eventsB),
   );
 });
+
+// ── 6. Rejection: a New order can be cancelled and emits order:status ─────
+
+test("a New order can be rejected (cancelled) and emits order:status", async () => {
+  const { rA } = await openSockets();
+
+  // Place a fresh order on restaurant A's table.
+  const res = await api("POST", `/public/qr/${f.tokens.evt}/orders`, {
+    body: { items: [{ menuItemId: f.items.available, quantity: 1 }] },
+  });
+  assert.equal(res.status, 201, "expected 201 for a valid order");
+  const created = await client.query(
+    'SELECT id FROM orders WHERE "restaurantId"=$1 AND number=$2',
+    [f.restaurantId, res.json.data.number],
+  );
+  assert.equal(created.rows.length, 1, "created order should exist in the DB");
+  const orderId = created.rows[0].id;
+
+  const collecting = collectEvents(rA.socket, "order:status", 4000);
+
+  const authA = jwtFor(f.userId, f.emailA);
+  const patch = await api("PATCH", `/orders/${orderId}/status`, {
+    body: { status: "Cancelled" },
+    auth: authA,
+  });
+  assert.equal(
+    patch.status,
+    200,
+    "expected 200 for rejecting a New order",
+  );
+
+  const events = await collecting;
+  assert.equal(
+    events.length,
+    1,
+    "expected exactly one order:status event, got: " + JSON.stringify(events),
+  );
+  assert.equal(events[0].orderId, orderId);
+  assert.equal(events[0].status, "Cancelled");
+});
+
+// ── 7. Cancellation is blocked from a terminal Completed status ───────────
+
+test("cancelling a Completed order is rejected and emits nothing", async () => {
+  const { rA } = await openSockets();
+
+  // Insert a Completed order directly so we can test the terminal-state rule
+  // without walking through every forward status step.
+  const termId = "ordterm-" + f.suffix;
+  await client.query(
+    `INSERT INTO orders
+       (id, "restaurantId", number, status, subtotal, tax, discount, total, "orderKey", "placedAt")
+     VALUES ($1,$2,$3,'Completed',0,0,0,0,$4, now())`,
+    [termId, f.restaurantId, 900, "termkey-" + f.suffix],
+  );
+
+  const collecting = collectEvents(rA.socket, "order:status", 4000);
+
+  const authA = jwtFor(f.userId, f.emailA);
+  const patch = await api("PATCH", `/orders/${termId}/status`, {
+    body: { status: "Cancelled" },
+    auth: authA,
+  });
+  assert.equal(
+    patch.status,
+    400,
+    "expected 400 for cancelling a terminal Completed order",
+  );
+
+  const events = await collecting;
+  assert.equal(
+    events.length,
+    0,
+    "a blocked transition must not emit order:status, got: " +
+      JSON.stringify(events),
+  );
+});

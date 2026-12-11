@@ -75,6 +75,44 @@ export function validateChangeSubscription(body: unknown): { planKey: string } {
   return { planKey: raw.planKey.trim().toUpperCase() };
 }
 
+/**
+ * Validates the POST /subscription/request-change body.
+ *
+ * Rules:
+ * - `planKey`: required, non-empty string
+ * - `paymentReference`: optional string (free-text evidence of payment,
+ *   e.g. a UPI transaction ID or a cash note). Not a payment instrument —
+ *   TableTap never collects card/bank/UPI details.
+ */
+export function validatePlanChangeRequest(body: unknown): {
+  planKey: string;
+  paymentReference?: string | null;
+} {
+  if (body === null || typeof body !== "object") {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+
+  const raw = body as Record<string, unknown>;
+
+  if (typeof raw.planKey !== "string" || raw.planKey.trim() === "") {
+    throw new ValidationError("planKey is required and must be a non-empty string");
+  }
+
+  const result: { planKey: string; paymentReference?: string | null } = {
+    planKey: raw.planKey.trim().toUpperCase(),
+  };
+
+  if (raw.paymentReference !== undefined && raw.paymentReference !== null) {
+    if (typeof raw.paymentReference !== "string") {
+      throw new ValidationError("paymentReference must be a string when provided");
+    }
+    const trimmed = raw.paymentReference.trim();
+    result.paymentReference = trimmed === "" ? null : trimmed;
+  }
+
+  return result;
+}
+
 // ─── Settings (Restaurant.settings + operatingHours) ────────────────────
 
 /**

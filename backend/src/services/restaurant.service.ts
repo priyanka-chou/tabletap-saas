@@ -1,6 +1,7 @@
 import { prisma } from "../config/prisma.js";
 import type {
   Plan,
+  PlanChangeRequest,
   PlanKey,
   Restaurant,
   Subscription,
@@ -143,9 +144,17 @@ export interface SubscriptionView {
  * UI can prompt for an upgrade. Paid (ACTIVE) plans have no trial
  * countdown, so trialDaysRemaining is 0.
  *
- * @throws AppError (404) if the owner has no restaurant or no subscription.
+ * Returns `null` when the restaurant exists but has no subscription, so
+ * callers can respond with HTTP 200 and `data: null` instead of a 404
+ * (which browsers surface as a failed request). This is only the
+ * "no subscription row" case — genuine errors still throw.
+ *
+ * @throws AppError (404) if the owner has no restaurant, or if the
+ * subscription's plan no longer exists.
  */
-export async function getMySubscription(userId: string): Promise<SubscriptionView> {
+export async function getMySubscription(
+  userId: string,
+): Promise<SubscriptionView | null> {
   const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
   if (!restaurant) {
     throw new AppError("Restaurant not found", 404);
@@ -153,7 +162,7 @@ export async function getMySubscription(userId: string): Promise<SubscriptionVie
 
   const sub = await restaurantRepository.findSubscriptionByRestaurantId(restaurant.id);
   if (!sub) {
-    throw new AppError("No subscription found", 404);
+    return null;
   }
 
   const plan = await restaurantRepository.findPlanById(sub.planId);
@@ -246,7 +255,77 @@ export async function changeSubscription(
     endsAt,
   });
 
-  return getMySubscription(userId);
+  const view = await getMySubscription(userId);
+  if (!view) {
+    // Unreachable in normal flow — the subscription row existed above and
+    // was just updated. Guarded so this function's non-null return type
+    // stays honest if the row were deleted concurrently.
+    throw new AppError("No subscription found", 404);
+  }
+  return view;
+}
+
+/**
+ * Record a plan-change request for the authenticated owner's restaurant.
+ *
+ * The request is stored in PENDING state — the subscription is NOT touched.
+ * Only the platform operator (super admin) can approve it, after manually
+ * verifying the payment (received externally, e.g. cash or bank transfer).
+ *
+ * A restaurant may have at most one PENDING request at a time.
+ *
+ * @throws AppError (404) if the owner has no restaurant or the plan is unknown.
+ * @throws AppError (409) if a PENDING request already exists for this restaurant.
+ */
+export async function requestPlanChange(
+  userId: string,
+  input: { planKey: string; paymentReference?: string | null },
+): Promise<PlanChangeRequest & { plan: Plan; restaurant: Restaurant }> {
+  const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
+  if (!restaurant) {
+    throw new AppError("Restaurant not found", 404);
+  }
+
+  const plan = await restaurantRepository.findPlanByKey(
+    input.planKey as PlanKey,
+  );
+  if (!plan) {
+    throw new AppError("Unknown plan", 400);
+  }
+
+  const existing = await restaurantRepository.findPendingPlanChangeRequestByRestaurantId(
+    restaurant.id,
+  );
+  if (existing) {
+    throw new AppError(
+      "A plan change request is already pending for your restaurant. Wait for the operator to review it.",
+      409,
+    );
+  }
+
+  return restaurantRepository.createPlanChangeRequest({
+    restaurantId: restaurant.id,
+    planId: plan.id,
+    paymentReference: input.paymentReference ?? null,
+    status: "PENDING",
+  });
+}
+
+/**
+ * List the authenticated owner's plan-change requests for their restaurant,
+ * newest first. Used to show the owner the status of a submitted request.
+ */
+export async function getMyPlanChangeRequests(
+  userId: string,
+): Promise<Array<PlanChangeRequest & { plan: Plan }>> {
+  const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
+  if (!restaurant) {
+    throw new AppError("Restaurant not found", 404);
+  }
+
+  return restaurantRepository.listPlanChangeRequests({
+    restaurantId: restaurant.id,
+  });
 }
 
 // ─── /auth/me (user + restaurant + subscription) ─────────────────────────

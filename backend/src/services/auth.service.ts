@@ -1,6 +1,9 @@
 import bcrypt from "bcrypt";
 import { createHash } from "node:crypto";
-import { OtpType as OtpTypeEnum } from "../generated/prisma/client.js";
+import {
+  OtpType as OtpTypeEnum,
+  PlanKey,
+} from "../generated/prisma/client.js";
 import type { OtpType, User } from "../generated/prisma/client.js";
 import { prisma } from "../config/prisma.js";
 import { authRepository } from "../repositories/auth.repository.js";
@@ -110,6 +113,20 @@ export async function registerUser(input: RegisterUserInput): Promise<null> {
   // 1. Normalise the email: trim + lowercase so "User@X.com" and
   //    "user@x.com " map to the same row.
   const email = input.email.trim().toLowerCase();
+
+  // 1b. The configured Super Admin email is reserved: the public signup
+  //     flow must never create (or stage) an account for it, otherwise an
+  //     attacker could self-grant super-admin access via requireSuperAdmin
+  //     (which trusts the JWT email claim against ADMIN_EMAIL). Compare
+  //     case-insensitively after normalization and refuse with a generic
+  //     message that does not reveal whether any other email is registered.
+  const adminEmail = process.env.ADMIN_EMAIL;
+  if (
+    typeof adminEmail === "string" &&
+    adminEmail.trim().toLowerCase() === email
+  ) {
+    throw new AppError("Registration is not allowed for this email address", 403);
+  }
 
   // 2. Conflict check — a verified account already exists for this email.
   const existing = await authRepository.findUserByEmail(email);
@@ -275,19 +292,23 @@ export async function verifyOtp(email: string, otp: string): Promise<void> {
 
     // 6c. Create the free-trial subscription.
     const plan = await tx.plan.findFirst({
-      where: { key: "FREE_TRIAL" },
+      where: { key: PlanKey.FREE_TRIAL },
     });
-    if (plan) {
-      await tx.subscription.create({
-        data: {
-          restaurantId: restaurant.id,
-          planId: plan.id,
-          status: "TRIALING",
-          startsAt: now,
-          endsAt,
-        },
-      });
+    if (!plan) {
+      throw new AppError(
+        "FREE_TRIAL plan is not configured — seed the database before onboarding restaurants.",
+        500,
+      );
     }
+    await tx.subscription.create({
+      data: {
+        restaurantId: restaurant.id,
+        planId: plan.id,
+        status: "TRIALING",
+        startsAt: now,
+        endsAt,
+      },
+    });
 
     // 6d. Clean up the staging + otp rows.
     await tx.pendingUser.delete({ where: { id: pending.id } });
@@ -374,8 +395,16 @@ export async function loginUser(input: LoginPayload): Promise<LoginResult> {
   //     from the admin panel; suspended owners may not log in. The check
   //     runs only when a restaurant exists for this user (a new account
   //     mid-signup has none yet, so it skips cleanly).
+  //
+  // The configured super admin is never locked out by their own
+  // restaurant's suspension — they must remain able to log in and use the
+  // admin panel (including re-enabling a suspended restaurant).
+  const isSuperAdmin =
+    typeof process.env.ADMIN_EMAIL === "string" &&
+    email === process.env.ADMIN_EMAIL.trim().toLowerCase();
+
   const restaurant = await restaurantRepository.findRestaurantByOwnerId(user.id);
-  if (restaurant && restaurant.status !== "Active") {
+  if (!isSuperAdmin && restaurant && restaurant.status !== "Active") {
     // 403 (not 401): the credentials are correct, but the account has
     // been suspended by the platform operator. The generic 401 message
     // used above would mislead the user into thinking the password was

@@ -11,6 +11,7 @@ import {
   ShoppingBag,
   Table2,
   UtensilsCrossed,
+  User,
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -32,6 +33,7 @@ const navItems: NavItem[] = [
   { label: "Reports", icon: BarChart3, to: "/restaurant/reports" },
   { label: "Billing", icon: ReceiptText, to: "/restaurant/billing" },
   { label: "Settings", icon: Settings, to: "/restaurant/settings" },
+  { label: "Profile", icon: User, to: "/restaurant/profile" },
 ];
 
 type SidebarContentProps = {

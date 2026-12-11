@@ -16,6 +16,7 @@ import KitchenPage from "./pages/KitchenPage";
 import ReportsPage from "./pages/ReportsPage";
 import BillingPage from "./pages/BillingPage";
 import SettingsPage from "./pages/SettingsPage";
+import ProfilePage from "./pages/ProfilePage";
 import CustomerMenu from "./pages/CustomerMenu";
 import CustomerOrderTracking from "./pages/CustomerOrderTracking";
 import AdminDashboard from "./pages/AdminDashboard";
@@ -56,6 +57,7 @@ const App = () => (
         <Route path="/restaurant/reports" element={<ReportsPage />} />
         <Route path="/restaurant/billing" element={<BillingPage />} />
         <Route path="/restaurant/settings" element={<SettingsPage />} />
+        <Route path="/restaurant/profile" element={<ProfilePage />} />
       </Route>
 
       <Route path="/customer/menu" element={<CustomerMenu />} />
@@ -63,7 +65,14 @@ const App = () => (
         path="/customer/order/:token"
         element={<CustomerOrderTracking />}
       />
-      <Route path="/admin/dashboard" element={<AdminDashboard />} />
+      <Route
+        path="/admin/dashboard"
+        element={
+          <ProtectedRoute>
+            <AdminDashboard />
+          </ProtectedRoute>
+        }
+      />
       <Route path="*" element={<LandingPage />} />
     </Routes>
   </BrowserRouter>

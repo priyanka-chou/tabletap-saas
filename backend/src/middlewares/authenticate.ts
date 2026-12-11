@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import { AppError } from "../error/AppError.js";
 import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import type { AuthUser } from "../types/auth-user.js";
+import type { Restaurant } from "../generated/prisma/client.js";
 
 // The active implementation accepts the JWT from either the Authorization
 // header (the frontend's Bearer strategy) or the httpOnly `token` cookie
@@ -94,29 +95,88 @@ export async function authenticate(
     throw new AppError("Malformed token payload", 401);
   }
 
+  // The configured super admin is identified by ADMIN_EMAIL (case-insensitive,
+  // normalized). Their own restaurant's suspension must never lock them out
+  // of the admin panel — they need to be able to log in and re-enable it.
+  // Ordinary suspended owners are NOT exempt (isSuperAdmin is false for them).
+  const isSuperAdmin =
+    typeof process.env.ADMIN_EMAIL === "string" &&
+    email.trim().toLowerCase() === process.env.ADMIN_EMAIL.trim().toLowerCase();
+
   // 4. Re-check the restaurant's status (suspension blocks the account even
   //    while its JWT is still signed and unexpired). A user without a
-  //     restaurant yet (mid-signup) skips the check.
-  try {
-    const restaurant = await restaurantRepository.findRestaurantByOwnerId(id);
-    if (restaurant && restaurant.status !== "Active") {
-      // Fail closed: the admin panel's suspend must take effect immediately,
-      // not on the next login.
-      throw new AppError(
-        "Your account has been suspended by the administrator.",
-        403,
-      );
+  //     restaurant yet (mid-signup) skips the check. The configured super
+  //     admin is exempt so a suspension of their own restaurant cannot
+  //     lock them out of the admin panel.
+  // Restaurant row (re-used below for the subscription-expiry check).
+  let restaurant: Restaurant | null = null;
+  if (!isSuperAdmin) {
+    try {
+      restaurant = await restaurantRepository.findRestaurantByOwnerId(id);
+      if (restaurant && restaurant.status !== "Active") {
+        // Fail closed: the admin panel's suspend must take effect immediately,
+        // not on the next login.
+        throw new AppError(
+          "Your account has been suspended by the administrator.",
+          403,
+        );
+      }
+    } catch (err) {
+      // Distinguish our own suspension AppError from an unexpected DB error.
+      if (err instanceof AppError) throw err;
+      // DB unavailable or other unexpected failure — fail closed (don't open
+      // a suspended session).
+      console.error("[authenticate] status check failed:", err);
+      throw new AppError("Authentication failed", 500);
     }
-  } catch (err) {
-    // Distinguish our own suspension AppError from an unexpected DB error.
-    if (err instanceof AppError) throw err;
-    // DB unavailable or other unexpected failure — fail closed (don't open
-    // a suspended session).
-    console.error("[authenticate] status check failed:", err);
-    throw new AppError("Authentication failed", 500);
   }
 
-  // 5. Attach to the request for downstream handlers.
+  // 5. Subscription-expiry enforcement for paid features.
+  //
+  // Block expired subscriptions from paid features (menu, orders, tables,
+  // staff, reports, dashboard, notifications, restaurant settings). The
+  // billing/subscription endpoints stay reachable so the owner can renew,
+  // and the configured super admin is never blocked — even if their own
+  // restaurant's subscription lapsed.
+  //
+  // The decision is server-side: we read status + endsAt from the DB and
+  // never trust the frontend's subscription status.
+  if (restaurant) {
+    const isBillingPath =
+      req.path === "/api/plans" ||
+      req.path === "/plans" ||
+      req.path === "/api/subscription" ||
+      req.path.startsWith("/api/subscription/") ||
+      req.path === "/subscription" ||
+      req.path.startsWith("/subscription/") ||
+      req.path === "/api/restaurants/me" ||
+      req.path === "/restaurants/me";
+    const isSuperAdmin =
+      typeof process.env.ADMIN_EMAIL === "string" &&
+      email.trim().toLowerCase() ===
+        process.env.ADMIN_EMAIL.trim().toLowerCase();
+
+    if (!isBillingPath && !isSuperAdmin) {
+      const sub = await restaurantRepository.findSubscriptionByRestaurantId(
+        restaurant.id,
+      );
+      if (sub) {
+        const now = Date.now();
+        const isExpired =
+          sub.status === "EXPIRED" ||
+          sub.status === "CANCELLED" ||
+          (sub.endsAt !== null && sub.endsAt.getTime() < now);
+        if (isExpired) {
+          throw new AppError(
+            "Your subscription has expired. Renew your plan to keep using TableTap.",
+            403,
+          );
+        }
+      }
+    }
+  }
+
+  // 6. Attach to the request for downstream handlers.
   req.user = { id, name, email, role } as unknown as AuthUser;
 
   next();

@@ -25,6 +25,8 @@ import {
 import { formatPrice } from "../components/Customer/menuData";
 import type { PublicOrderDetails } from "../services/publicMenuApi";
 import {
+  cancelPublicOrder,
+  cancelPublicOrderItem,
   toOrderTrackingApiError,
   trackPublicOrder,
   type OrderTrackingStatus,
@@ -297,6 +299,14 @@ const CustomerOrderTracking = () => {
   const [error, setError] = useState("");
   const [reconnectError, setReconnectError] = useState("");
   const [retrying, setRetrying] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState("");
+  const [justCancelled, setJustCancelled] = useState(false);
+  const [confirmItemId, setConfirmItemId] = useState<string | null>(null);
+  const [cancellingItemId, setCancellingItemId] = useState<string | null>(null);
+  const [itemCancelError, setItemCancelError] = useState("");
+  const [itemCancelledName, setItemCancelledName] = useState<string | null>(null);
   // Kept in a ref so the polling loop can read the latest status without
   // being re-created on every render (and without stale closures).
   const orderRef = useRef<PublicOrderDetails | null>(null);
@@ -381,6 +391,44 @@ const CustomerOrderTracking = () => {
     void refresh();
   };
 
+  // Customer cancellation — offered only while the order is still "New";
+  // the backend re-validates atomically, so a kitchen advance in the
+  // meantime surfaces here as its 409 message rather than cancelling.
+  const handleCancelOrder = async () => {
+    setCancelling(true);
+    setCancelError("");
+    try {
+      const updated = await cancelPublicOrder(trackingToken);
+      orderRef.current = updated;
+      setOrder(updated);
+      setConfirmCancel(false);
+      setJustCancelled(true);
+    } catch (err) {
+      setCancelError(toOrderTrackingApiError(err).message);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  // Per-item cancellation — same "New"-only policy, enforced server-side.
+  // The response carries recalculated totals and the parent status (which
+  // flips to Cancelled when the last active item goes away).
+  const handleCancelItem = async (itemId: string, itemName: string) => {
+    setCancellingItemId(itemId);
+    setItemCancelError("");
+    try {
+      const updated = await cancelPublicOrderItem(trackingToken, itemId);
+      orderRef.current = updated;
+      setOrder(updated);
+      setConfirmItemId(null);
+      setItemCancelledName(itemName);
+    } catch (err) {
+      setItemCancelError(toOrderTrackingApiError(err).message);
+    } finally {
+      setCancellingItemId(null);
+    }
+  };
+
   if (!trackingToken) {
     return (
       <PageShell>
@@ -444,6 +492,73 @@ const CustomerOrderTracking = () => {
         </div>
         <StatusBadge status={order.status} />
       </section>
+
+      {justCancelled && (
+        <div
+          role="status"
+          className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-semibold text-emerald-800"
+        >
+          Order cancelled successfully. The kitchen has been notified.
+        </div>
+      )}
+
+      {order.status === "New" && (
+        <section className="mt-4 rounded-2xl border border-red-100 bg-white p-5 shadow-sm sm:p-6">
+          {!confirmCancel ? (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-slate-600">
+                Changed your mind? You can cancel while the kitchen
+                hasn&apos;t started preparing it.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setCancelError("");
+                  setConfirmCancel(true);
+                }}
+                className="inline-flex shrink-0 items-center justify-center rounded-xl border border-red-200 bg-white px-4 py-2.5 text-sm font-extrabold text-red-600 transition hover:bg-red-50"
+              >
+                Cancel Order
+              </button>
+            </div>
+          ) : (
+            <div>
+              <p className="text-sm font-semibold text-slate-800">
+                Cancel this order? The kitchen will be notified right away
+                and your table will be freed.
+              </p>
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={handleCancelOrder}
+                  disabled={cancelling}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-500 px-4 py-2.5 text-sm font-extrabold text-white shadow-sm shadow-red-200 transition hover:bg-red-600 disabled:opacity-50"
+                >
+                  {cancelling ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <XCircle className="h-4 w-4" />
+                  )}
+                  Yes, cancel order
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmCancel(false)}
+                  disabled={cancelling}
+                  className="inline-flex items-center justify-center rounded-xl border border-orange-200 bg-white px-4 py-2.5 text-sm font-extrabold text-slate-700 transition hover:bg-orange-50 disabled:opacity-50"
+                >
+                  Keep order
+                </button>
+              </div>
+            </div>
+          )}
+          {cancelError && (
+            <p role="alert" className="mt-3 text-sm font-medium text-red-600">
+              {cancelError}
+            </p>
+          )}
+        </section>
+      )}
 
       {reconnectError && (
         <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -520,25 +635,101 @@ const CustomerOrderTracking = () => {
           </h3>
         </div>
 
+        {itemCancelledName && (
+          <p
+            role="status"
+            className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800"
+          >
+            {itemCancelledName} cancelled successfully. Totals updated below.
+          </p>
+        )}
+        {itemCancelError && (
+          <p
+            role="alert"
+            className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700"
+          >
+            {itemCancelError}
+          </p>
+        )}
+
         <ul className="mt-4 divide-y divide-orange-50">
-          {order.items.map((item, index) => (
-            <li
-              key={`${item.name}-${index}`}
-              className="flex items-center justify-between gap-4 py-3"
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-bold text-slate-900">
-                  {item.name}
-                </p>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {formatPrice(item.price)} × {item.quantity}
-                </p>
-              </div>
-              <span className="shrink-0 text-sm font-extrabold text-slate-900">
-                {formatPrice(item.price * item.quantity)}
-              </span>
-            </li>
-          ))}
+          {order.items.map((item, index) => {
+            const itemCancelled = item.status === "Cancelled";
+            const canCancelItem = order.status === "New" && !itemCancelled;
+            const confirming = confirmItemId === item.id;
+            const cancellingThis = cancellingItemId === item.id;
+            return (
+              <li
+                key={item.id ?? `${item.name}-${index}`}
+                className="flex items-center justify-between gap-4 py-3"
+              >
+                <div className="min-w-0">
+                  <p
+                    className={`truncate text-sm font-bold ${
+                      itemCancelled ? "text-slate-400 line-through" : "text-slate-900"
+                    }`}
+                  >
+                    {item.name}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {formatPrice(item.price)} × {item.quantity}
+                    {itemCancelled && (
+                      <span className="ml-2 inline-flex rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-extrabold text-red-600 ring-1 ring-red-200">
+                        Cancelled
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1.5">
+                  <span
+                    className={`text-sm font-extrabold ${
+                      itemCancelled ? "text-slate-400" : "text-slate-900"
+                    }`}
+                  >
+                    {formatPrice(item.price * item.quantity)}
+                  </span>
+                  {canCancelItem &&
+                    (confirming ? (
+                      <span className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCancelItem(item.id, item.name)}
+                          disabled={cancellingThis}
+                          className="inline-flex items-center gap-1 rounded-lg bg-red-500 px-2.5 py-1 text-xs font-extrabold text-white transition hover:bg-red-600 disabled:opacity-50"
+                        >
+                          {cancellingThis ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <XCircle className="h-3.5 w-3.5" />
+                          )}
+                          Yes, cancel item
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmItemId(null)}
+                          disabled={cancellingThis}
+                          className="rounded-lg border border-orange-200 bg-white px-2.5 py-1 text-xs font-extrabold text-slate-700 transition hover:bg-orange-50 disabled:opacity-50"
+                        >
+                          Keep item
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Cancel ${item.name}`}
+                        onClick={() => {
+                          setItemCancelError("");
+                          setConfirmItemId(item.id);
+                        }}
+                        className="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-extrabold text-red-600 transition hover:bg-red-50"
+                      >
+                        Cancel Item
+                      </button>
+                    ))}
+                </div>
+              </li>
+            );
+          })}
         </ul>
 
         <div className="mt-2 space-y-2 border-t border-orange-50 pt-4">

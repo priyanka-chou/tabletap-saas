@@ -28,6 +28,30 @@ export interface SubscriptionView {
   trialDaysRemaining: number;
 }
 
+export interface PlanChangeRequest {
+  id: string;
+  restaurantId: string;
+  planId: string;
+  paymentReference: string | null;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  adminNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+  plan: {
+    id: string;
+    key: string;
+    name: string;
+    priceInr: number;
+  };
+  restaurant: {
+    id: string;
+    name: string;
+    slug: string;
+  };
+}
+
 interface SuccessEnvelope<T = unknown> {
   success: boolean;
   message: string;
@@ -66,32 +90,52 @@ export const listPlans = async (): Promise<Plan[]> => {
 
 /**
  * GET /subscription → the authenticated owner's current subscription view.
+ *
+ * Resolves to `null` (HTTP 200, `data: null`) when the restaurant exists
+ * but no subscription has been assigned yet, rather than rejecting with
+ * a 404. Genuine errors (401, 404 "Restaurant not found", 500, network…)
+ * still reject.
  */
-export const getMySubscription = async (): Promise<SubscriptionView> => {
-  const response = await api.get<SuccessEnvelope<SubscriptionView>>(
+export const getMySubscription = async (): Promise<SubscriptionView | null> => {
+  const response = await api.get<SuccessEnvelope<SubscriptionView | null>>(
     "/subscription",
   );
   return response.data.data;
 };
 
 /**
- * POST /subscription/change → switch the owner's plan.
+ * POST /subscription/request-change → record a plan-change request for the
+ * authenticated owner's restaurant.
  *
- * - In development the backend switches the plan directly and returns the
- *   updated subscription view.
- * - In production the backend returns 501 ("Payments not enabled yet") so
- *   callers can show a "payment gateway not connected" state.
+ * Body: `{ planKey: string, paymentReference?: string }`.
+ *
+ * The request is stored in PENDING state — the subscription is NOT modified.
+ * Only the super admin can approve it (after manually verifying the payment
+ * received externally, e.g. cash or bank transfer).
  *
  * The backend upper-cases the planKey, so callers can pass either the
- * catalog key (FREE_TRIAL / BASIC / PRO) or a plain display name (FREE /
- * BASIC / PRO) — the validator normalises it.
+ * catalog key (FREE_TRIAL / BASIC / PRO) or a plain display name.
  */
-export const changeSubscription = async (
+export const requestPlanChange = async (
   planKey: string,
-): Promise<SubscriptionView> => {
-  const response = await api.post<SuccessEnvelope<SubscriptionView>>(
-    "/subscription/change",
-    { planKey },
+  paymentReference?: string | null,
+): Promise<PlanChangeRequest> => {
+  const response = await api.post<SuccessEnvelope<PlanChangeRequest>>(
+    "/subscription/request-change",
+    { planKey, paymentReference },
+  );
+  return response.data.data;
+};
+
+/**
+ * GET /subscription/requests → the authenticated owner's plan-change
+ * requests for their own restaurant, newest first.
+ */
+export const getMyPlanChangeRequests = async (): Promise<
+  PlanChangeRequest[]
+> => {
+  const response = await api.get<SuccessEnvelope<PlanChangeRequest[]>>(
+    "/subscription/requests",
   );
   return response.data.data;
 };

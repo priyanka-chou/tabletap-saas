@@ -6,6 +6,10 @@ import {
   setRestaurantStatusHandler,
   listSubscriptionsAdminHandler,
   getPlatformActivityHandler,
+  assignRestaurantPlanHandler,
+  listPlanChangeRequestsHandler,
+  approvePlanChangeRequestHandler,
+  rejectPlanChangeRequestHandler,
 } from "../controllers/admin.controller.js";
 import { authenticate } from "../middlewares/authenticate.js";
 import { requireSuperAdmin } from "../middlewares/requireSuperAdmin.js";
@@ -41,6 +45,19 @@ router.patch("/restaurants/:id/status", setRestaurantStatusHandler);
 
 // GET /api/admin/subscriptions
 router.get("/subscriptions", listSubscriptionsAdminHandler);
+
+// POST /api/admin/restaurants/:id/plan  body: { planKey }
+// Super admin directly assigns/changes a restaurant's plan (manual activation).
+router.post("/restaurants/:id/plan", assignRestaurantPlanHandler);
+
+// GET /api/admin/plan-change-requests  (?status=PENDING|APPROVED|REJECTED)
+router.get("/plan-change-requests", listPlanChangeRequestsHandler);
+
+// POST /api/admin/plan-change-requests/:id/approve  body: { adminNote? }
+router.post("/plan-change-requests/:id/approve", approvePlanChangeRequestHandler);
+
+// POST /api/admin/plan-change-requests/:id/reject  body: { adminNote }
+router.post("/plan-change-requests/:id/reject", rejectPlanChangeRequestHandler);
 
 // GET /api/admin/activity
 router.get("/activity", getPlatformActivityHandler);

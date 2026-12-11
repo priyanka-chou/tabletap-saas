@@ -1,6 +1,8 @@
 import { prisma } from "../config/prisma.js";
 import type {
   Plan,
+  PlanChangeRequest,
+  PlanChangeRequestStatus,
   PlanKey,
   Restaurant,
   Subscription,
@@ -67,12 +69,45 @@ export interface RestaurantRepository {
     },
   ): Promise<Subscription>;
 
+  // Plan change request operations
+  createPlanChangeRequest(data: {
+    restaurantId: string;
+    planId: string;
+    paymentReference?: string | null;
+    status?: PlanChangeRequestStatus;
+  }): Promise<PlanChangeRequest & { plan: Plan; restaurant: Restaurant }>;
+  findPendingPlanChangeRequestByRestaurantId(
+    restaurantId: string,
+  ): Promise<(PlanChangeRequest & { plan: Plan; restaurant: Restaurant }) | null>;
+  findPlanChangeRequestById(
+    id: string,
+  ): Promise<(PlanChangeRequest & { plan: Plan; restaurant: Restaurant }) | null>;
+  listPlanChangeRequests(filter?: {
+    status?: PlanChangeRequestStatus;
+    restaurantId?: string;
+  }): Promise<Array<PlanChangeRequest & { plan: Plan; restaurant: Restaurant }>>;
+  updatePlanChangeRequest(
+    id: string,
+    data: {
+      status?: PlanChangeRequestStatus;
+      reviewedBy?: string | null;
+      reviewedAt?: Date | null;
+      adminNote?: string | null;
+    },
+  ): Promise<PlanChangeRequest & { plan: Plan; restaurant: Restaurant }>;
+
   // Admin operations
   updateRestaurantStatus(
     id: string,
     status: "Active" | "Suspended",
   ): Promise<Restaurant>;
   listRestaurants(): Promise<Restaurant[]>;
+  listRestaurantsAdmin(filters?: {
+    search?: string;
+    status?: "Active" | "Suspended";
+    page?: number;
+    limit?: number;
+  }): Promise<{ restaurants: Restaurant[]; total: number }>;
 }
 
 export class RestaurantRepositoryImpl implements RestaurantRepository {
@@ -168,6 +203,53 @@ export class RestaurantRepositoryImpl implements RestaurantRepository {
     });
   }
 
+  /**
+   * List restaurants for the super-admin panel with optional search,
+   * status filter, and pagination. All filtering is pushed down to the DB
+   * via Prisma (no in-memory filtering).
+   *
+   * - search: matches restaurant name or slug (case-insensitive, substring).
+   * - status: "Active" or "Suspended".
+   * - page / limit: paginated slice with safe defaults.
+   * - ordering: createdAt descending, with id descending as a stable
+   *   tiebreaker so pagination is deterministic.
+   */
+  async listRestaurantsAdmin(filters?: {
+    search?: string;
+    status?: "Active" | "Suspended";
+    page?: number;
+    limit?: number;
+  }): Promise<{ restaurants: Restaurant[]; total: number }> {
+    const page = filters?.page ?? 1;
+    const limit = Math.min(filters?.limit ?? 20, 100);
+    const skip = (page - 1) * limit;
+
+    const where: Record<string, unknown> = {};
+    if (filters?.status) where.status = filters.status;
+    if (filters?.search) {
+      where.OR = [
+        { name: { contains: filters.search, mode: "insensitive" } },
+        { slug: { contains: filters.search, mode: "insensitive" } },
+        { owner: { name: { contains: filters.search, mode: "insensitive" } } },
+        { owner: { email: { contains: filters.search, mode: "insensitive" } } },
+      ];
+    }
+
+    const [restaurants, total] = await Promise.all([
+      prisma.restaurant.findMany({
+        where,
+        skip,
+        take: limit,
+        // Deterministic pagination: `id` breaks createdAt ties so rows
+        // cannot shift between pages when timestamps collide.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      }),
+      prisma.restaurant.count({ where }),
+    ]);
+
+    return { restaurants, total };
+  }
+
   // ─── Plan operations ─────────────────────────────────────────────────
 
   async findPlans(): Promise<Plan[]> {
@@ -222,6 +304,68 @@ export class RestaurantRepositoryImpl implements RestaurantRepository {
     return prisma.subscription.update({
       where: { id },
       data,
+    });
+  }
+
+  // ─── Plan change request operations ───────────────────────────────────
+
+  async createPlanChangeRequest(data: {
+    restaurantId: string;
+    planId: string;
+    paymentReference?: string | null;
+    status?: PlanChangeRequestStatus;
+  }): Promise<PlanChangeRequest & { plan: Plan; restaurant: Restaurant }> {
+    return prisma.planChangeRequest.create({
+      data,
+      include: { plan: true, restaurant: true },
+    });
+  }
+
+  async findPendingPlanChangeRequestByRestaurantId(
+    restaurantId: string,
+  ): Promise<(PlanChangeRequest & { plan: Plan; restaurant: Restaurant }) | null> {
+    return prisma.planChangeRequest.findFirst({
+      where: { restaurantId, status: "PENDING" },
+      include: { plan: true, restaurant: true },
+    });
+  }
+
+  async findPlanChangeRequestById(
+    id: string,
+  ): Promise<(PlanChangeRequest & { plan: Plan; restaurant: Restaurant }) | null> {
+    return prisma.planChangeRequest.findUnique({
+      where: { id },
+      include: { plan: true, restaurant: true },
+    });
+  }
+
+  async listPlanChangeRequests(filter?: {
+    status?: PlanChangeRequestStatus;
+    restaurantId?: string;
+  }): Promise<Array<PlanChangeRequest & { plan: Plan; restaurant: Restaurant }>> {
+    return prisma.planChangeRequest.findMany({
+      where: {
+        ...(filter?.status ? { status: filter.status } : {}),
+        ...(filter?.restaurantId ? { restaurantId: filter.restaurantId } : {}),
+      },
+      include: { plan: true, restaurant: true },
+      orderBy: { createdAt: "desc" },
+    });
+  }
+
+  async updatePlanChangeRequest(
+    id: string,
+    data: {
+      status?: PlanChangeRequestStatus;
+      reviewedBy?: string | null;
+      reviewedAt?: Date | null;
+      adminNote?: string | null;
+    },
+  ): Promise<PlanChangeRequest & { plan: Plan; restaurant: Restaurant }> {
+    return prisma.planChangeRequest.update({
+      where: { id },
+      data,
+      include: { plan: true, restaurant: true },
     });
   }
 }

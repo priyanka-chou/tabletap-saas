@@ -40,6 +40,21 @@ enum SubscriptionStatus {
   CANCELLED
 }
 
+// Lifecycle of a plan-change request initiated by a restaurant owner.
+//
+// The security rule is that an owner can never activate a paid (or free)
+// plan merely by clicking a button — the request is recorded here in a
+// PENDING state and only takes effect once the platform operator (super
+// admin) has manually verified the payment (received externally, e.g. cash
+// or bank transfer) and approves it. This is a *request record*, not a
+// payment confirmation or transaction record: the money movement happens
+// outside TableTap and the `paymentReference` is just free-text evidence
+// (e.g. a UPI transaction ID or a cash note) the admin checks externally.
+enum PlanChangeRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
 
 enum NotificationType {
   ORDER_NEW
@@ -115,13 +130,14 @@ model Restaurant {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  owner        User          @relation(fields: [ownerId], references: [id])
-  subscription Subscription?
-  menuItems    MenuItem[]
-  tables       Table[]
-  orders       Order[]
-  staff        Staff[]
- notifications Notification[]
+  owner              User                @relation(fields: [ownerId], references: [id])
+  subscription       Subscription?
+  menuItems          MenuItem[]
+  tables             Table[]
+  orders             Order[]
+  staff              Staff[]
+  notifications      Notification[]
+  planChangeRequests PlanChangeRequest[]
 
   @@map("restaurants")
 }
@@ -136,7 +152,8 @@ model Plan {
   maxTables    Int?
   maxMenuItems Int?
 
-  subscriptions Subscription[]
+  subscriptions      Subscription[]
+  planChangeRequests PlanChangeRequest[]
 
   @@map("plans")
 }
@@ -155,6 +172,34 @@ model Subscription {
   plan       Plan       @relation(fields: [planId], references: [id])
 
   @@map("subscriptions")
+}
+
+// A restaurant owner's request to change their plan. Recorded in PENDING
+// state; only the super admin can move it to APPROVED (which activates the
+// subscription) or REJECTED. One row per request; a restaurant may have
+// multiple historical requests but at most one PENDING request at a time.
+model PlanChangeRequest {
+  id               String                  @id @default(cuid())
+  restaurantId     String
+  planId           String
+  /**
+   * Free-text evidence of payment provided by the owner (e.g. UPI ref, cash note). Verified externally by the admin.
+   */
+  paymentReference String?
+  status           PlanChangeRequestStatus @default(PENDING)
+  /**
+   * Email of the super admin who reviewed the request (matches ADMIN_EMAIL).
+   */
+  reviewedBy       String?
+  reviewedAt       DateTime?
+  adminNote        String?
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  plan       Plan       @relation(fields: [planId], references: [id])
+
+  @@map("plan_change_requests")
 }
 
 // One row per menu item, belonging to exactly one restaurant.
@@ -251,36 +296,36 @@ model Staff {
 // duplicate-order protection; a rate limiter alone cannot distinguish a
 // legitimate retry from a fresh order, but a unique key can.
 model Order {
-  id            String    @id @default(cuid())
-  restaurantId  String
-  tableId       String?
-  number        Int
-  status        String    @default("New")
-  subtotal      Int       @default(0)
-  tax           Int       @default(0)
-  discount      Int       @default(0)
-  total         Int       @default(0)
-  paymentMethod String?
-  paymentStatus String?
-  notes         String?
-  placedAt      DateTime  @default(now())
-  completedAt   DateTime?
+  id                String    @id @default(cuid())
+  restaurantId      String
+  tableId           String?
+  number            Int
+  status            String    @default("New")
+  subtotal          Int       @default(0)
+  tax               Int       @default(0)
+  discount          Int       @default(0)
+  total             Int       @default(0)
+  paymentMethod     String?
+  paymentStatus     String?
+  notes             String?
+  placedAt          DateTime  @default(now())
+  completedAt       DateTime?
   /**
    * Random client-minted idempotency token, 32 hex chars. Required on every
    * order; unique across all restaurants. A second request carrying the same
    * key returns the existing order instead of creating a new one.
    */
-  orderKey      String    @unique
+  orderKey          String    @unique
   /**
    * SHA-256 hex digest of the customer's order-tracking token. The raw token
    * is returned exactly once (on public order creation) and is never stored.
    * Nullable so orders created before tracking existed remain untouched.
    */
-  trackingTokenHash String? @unique @db.VarChar(64)
+  trackingTokenHash String?   @unique @db.VarChar(64)
 
-  restaurant Restaurant  @relation(fields: [restaurantId], references: [id])
-  table      Table?      @relation(fields: [tableId], references: [id], onDelete: SetNull)
-  items      OrderItem[]
+  restaurant    Restaurant     @relation(fields: [restaurantId], references: [id])
+  table         Table?         @relation(fields: [tableId], references: [id], onDelete: SetNull)
+  items         OrderItem[]
   notifications Notification[]
 
   @@index([restaurantId, placedAt])
@@ -299,6 +344,10 @@ model OrderItem {
   name       String
   quantity   Int
   price      Int
+  // Line-level cancellation ("Active" | "Cancelled", plain string like
+  // Order.status). Cancelled rows are kept for history/audit — never
+  // deleted — and excluded from order totals when recalculated.
+  status     String  @default("Active")
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
 

@@ -12,7 +12,11 @@
     "test:public-order": "node --test test/public-order.test.mjs",
     "test:order-events": "node --test test/order-events.test.mjs",
     "test:order-tracking": "node --test test/order-tracking.test.mjs",
+    "test:subscription-get": "npm run build && node --test test/subscription-get.test.mjs",
+    "test:admin-restaurants": "npm run build && node --test test/admin-restaurants-unit.test.mjs",
     "test:reports": "npm run build && node --test test/reports-unit.test.mjs",
+    "test:public-cancel": "npm run build && node --test test/public-order-cancel-unit.test.mjs",
+    "test:public-cancel-item": "npm run build && node --test test/public-order-item-cancel-unit.test.mjs",
     "test:orders-pagination": "npm run build && node --test test/orders-pagination-unit.test.mjs"
   },
   "prisma": {

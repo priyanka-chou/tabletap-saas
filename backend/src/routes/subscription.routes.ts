@@ -9,8 +9,10 @@ import {
   listPlansHandler,
   getMySubscriptionHandler,
   changeSubscriptionHandler,
+  requestPlanChangeHandler,
+  getMyPlanChangeRequestsHandler,
 } from "../controllers/subscription.controller.js";
-import { validateChangeSubscription } from "../validations/restaurant.validation.js";
+import { validateChangeSubscription, validatePlanChangeRequest } from "../validations/restaurant.validation.js";
 import { authenticate } from "../middlewares/authenticate.js";
 
 const subscriptionRouter = Router();
@@ -43,11 +45,22 @@ subscriptionRouter.get(
   authenticate,
   getMySubscriptionHandler,
 );
+subscriptionRouter.get(
+  "/subscription/requests",
+  authenticate,
+  getMyPlanChangeRequestsHandler,
+);
 subscriptionRouter.post(
   "/subscription/change",
   authenticate,
   validateRequest(validateChangeSubscription),
   changeSubscriptionHandler,
+);
+subscriptionRouter.post(
+  "/subscription/request-change",
+  authenticate,
+  validateRequest(validatePlanChangeRequest),
+  requestPlanChangeHandler,
 );
 
 export default subscriptionRouter;

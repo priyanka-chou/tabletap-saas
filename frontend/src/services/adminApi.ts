@@ -15,6 +15,14 @@ export interface AdminRestaurant {
   subscription: AdminSubscription | null;
 }
 
+export interface PaginatedRestaurants {
+  restaurants: AdminRestaurant[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
 export interface AdminSubscription {
   id: string;
   restaurantId: string;
@@ -29,6 +37,34 @@ export interface AdminSubscription {
   };
 }
 
+/**
+ * A plan-change request as seen by the super admin. Mirrors the backend's
+ * PlanChangeRequest model (plan/restaurant expanded).
+ */
+export interface AdminPlanChangeRequest {
+  id: string;
+  restaurantId: string;
+  planId: string;
+  paymentReference: string | null;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  adminNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+  plan: {
+    id: string;
+    key: string;
+    name: string;
+    priceInr: number;
+  };
+  restaurant: {
+    id: string;
+    name: string;
+    slug: string;
+  };
+}
+
 export interface AdminActivity {
   restaurantCount: number;
   suspendedRestaurantCount: number;
@@ -36,6 +72,8 @@ export interface AdminActivity {
   expiredSubscriptionCount: number;
   recentOrders30d: number;
   recentRevenue30d: number;
+  /** True when ADMIN_EMAIL is configured server-side (address never exposed). */
+  adminConfigured: boolean;
 }
 
 interface SuccessEnvelope<T = unknown> {
@@ -66,13 +104,26 @@ export function toAdminApiError(err: unknown): {
 /**
  * GET /admin/restaurants
  *
- * Every registered restaurant, with owner + subscription. Requires the
- * caller to be the configured super admin (ADMIN_EMAIL). A non-admin
- * receives a 403 from the backend.
+ * Every registered restaurant, with owner + subscription. Supports
+ * optional search, status filter, and pagination. Requires the caller to
+ * be the configured super admin (ADMIN_EMAIL). A non-admin receives a
+ * 403 from the backend.
  */
-export const getAdminRestaurants = async (): Promise<AdminRestaurant[]> => {
-  const response =
-    await api.get<SuccessEnvelope<AdminRestaurant[]>>("/admin/restaurants");
+export const getAdminRestaurants = async ({
+  search,
+  status,
+  page,
+  limit,
+}: {
+  search?: string;
+  status?: "Active" | "Suspended";
+  page?: number;
+  limit?: number;
+} = {}): Promise<PaginatedRestaurants> => {
+  const response = await api.get<SuccessEnvelope<PaginatedRestaurants>>(
+    "/admin/restaurants",
+    { params: { search, status, page, limit } },
+  );
   return response.data.data;
 };
 
@@ -121,5 +172,70 @@ export const getAdminSubscriptions = async (): Promise<
 export const getAdminActivity = async (): Promise<AdminActivity> => {
   const response =
     await api.get<SuccessEnvelope<AdminActivity>>("/admin/activity");
+  return response.data.data;
+};
+
+/**
+ * POST /admin/restaurants/:id/plan → super admin directly assigns/changes a
+ * restaurant's plan (manual activation after payment verification).
+ *
+ * The backend returns the subscription (with its plan) directly in the
+ * envelope's `data` field — there is no nested `subscription` wrapper.
+ */
+export const assignRestaurantPlan = async (
+  id: string,
+  planKey: string,
+): Promise<AdminSubscription> => {
+  const response = await api.post<SuccessEnvelope<AdminSubscription>>(
+    `/admin/restaurants/${id}/plan`,
+    { planKey },
+  );
+  return response.data.data;
+};
+
+/**
+ * GET /admin/plan-change-requests?status=PENDING → every plan-change
+ * request, optionally filtered by status.
+ */
+export const getPlanChangeRequests = async (
+  status?: "PENDING" | "APPROVED" | "REJECTED",
+): Promise<AdminPlanChangeRequest[]> => {
+  const response = await api.get<SuccessEnvelope<AdminPlanChangeRequest[]>>(
+    "/admin/plan-change-requests",
+    { params: status ? { status } : undefined },
+  );
+  return response.data.data;
+};
+
+/**
+ * POST /admin/plan-change-requests/:id/approve → approve a pending request
+ * and activate the restaurant's plan.
+ */
+export const approvePlanChangeRequest = async (
+  id: string,
+  adminNote?: string | null,
+): Promise<{
+  request: AdminPlanChangeRequest;
+  subscription: unknown;
+}> => {
+  const response = await api.post<SuccessEnvelope<{
+    request: AdminPlanChangeRequest;
+    subscription: unknown;
+  }>>(`/admin/plan-change-requests/${id}/approve`, { adminNote });
+  return response.data.data;
+};
+
+/**
+ * POST /admin/plan-change-requests/:id/reject → reject a pending request
+ * (a rejection reason is required).
+ */
+export const rejectPlanChangeRequest = async (
+  id: string,
+  adminNote: string,
+): Promise<AdminPlanChangeRequest> => {
+  const response = await api.post<SuccessEnvelope<AdminPlanChangeRequest>>(
+    `/admin/plan-change-requests/${id}/reject`,
+    { adminNote },
+  );
   return response.data.data;
 };

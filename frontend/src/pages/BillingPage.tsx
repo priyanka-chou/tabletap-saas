@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle,
   ArrowRight,
   Check,
   CreditCard,
@@ -8,11 +7,13 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import {
-  changeSubscription,
   getMySubscription,
   listPlans,
+  requestPlanChange,
+  getMyPlanChangeRequests,
   toSubscriptionApiError,
   type Plan,
+  type PlanChangeRequest,
   type SubscriptionView,
 } from "../services/subscriptionApi";
 
@@ -42,53 +43,78 @@ const BillingPage = () => {
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
 
-  const [changing, setChanging] = useState<string | null>(null);
-  const [changeError, setChangeError] = useState("");
-  const [changeSuccess, setChangeSuccess] = useState("");
-  const [gatewayNotice, setGatewayNotice] = useState("");
+  const [requesting, setRequesting] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState("");
+  const [requestSuccess, setRequestSuccess] = useState("");
+  const [pendingRequests, setPendingRequests] = useState<PlanChangeRequest[]>([]);
 
-  const fetchAll = useCallback(() => {
+  const fetchAll = useCallback(async () => {
     setLoading(true);
     setPageError("");
-    Promise.all([listPlans(), getMySubscription()])
-      .then(([planData, subData]) => {
-        setPlans(planData);
-        setSubscription(subData);
-      })
-      .catch((err) => setPageError(toSubscriptionApiError(err).message))
-      .finally(() => setLoading(false));
+    try {
+      // getMySubscription resolves to null when the restaurant has no
+      // subscription assigned yet (HTTP 200, `data: null`), which is a
+      // normal state — not an error. Genuine failures (401, restaurant
+      // not found, 500) still reject and are shown via pageError below.
+      const [planData, requests, subData] = await Promise.all([
+        listPlans(),
+        getMyPlanChangeRequests(),
+        getMySubscription(),
+      ]);
+      setPlans(planData);
+      setSubscription(subData);
+      setPendingRequests(requests);
+    } catch (err) {
+      setPageError(toSubscriptionApiError(err).message);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
     fetchAll();
   }, [fetchAll]);
 
-  const handleChangePlan = async (plan: Plan) => {
+  const handleRequestPlanChange = async (plan: Plan) => {
     // No-op when the user is already on this plan.
     if (subscription && plan.key === subscription.planKey) return;
 
-    setChanging(plan.key);
-    setChangeError("");
-    setChangeSuccess("");
-    setGatewayNotice("");
+    // A paid plan can never be activated directly by the owner — this only
+    // records a PENDING request for the super admin to review. Block when a
+    // request is already pending for this restaurant.
+    const alreadyPending = pendingRequests.some(
+      (r) => r.status === "PENDING",
+    );
+    if (alreadyPending) {
+      setRequestError(
+        "You already have a pending plan change request. Wait for the operator to review it.",
+      );
+      return;
+    }
+
+    setRequesting(plan.key);
+    setRequestError("");
+    setRequestSuccess("");
 
     try {
-      const updated = await changeSubscription(plan.key);
-      setSubscription(updated);
-      setChangeSuccess(`Plan updated to ${plan.name}.`);
+      await requestPlanChange(plan.key, null);
+      setRequestSuccess(
+        `Request to switch to ${plan.name} submitted. The operator will verify your payment and activate the plan.`,
+      );
+      // Refresh so the pending request shows up in the requests list.
+      const requests = await getMyPlanChangeRequests();
+      setPendingRequests(requests);
     } catch (err) {
       const apiErr = toSubscriptionApiError(err);
-      if (apiErr.status === 501) {
-        // Backend explicitly told us payments are not wired up. Surface that
-        // clearly instead of silently failing.
-        setGatewayNotice(
-          "Payment gateway not connected. Plan change was not applied — connect a payment provider first.",
+      if (apiErr.status === 409) {
+        setRequestError(
+          "A plan change request is already pending for your restaurant.",
         );
       } else {
-        setChangeError(apiErr.message);
+        setRequestError(apiErr.message);
       }
     } finally {
-      setChanging(null);
+      setRequesting(null);
     }
   };
 
@@ -96,18 +122,25 @@ const BillingPage = () => {
     // "Manage Billing" is a read-only summary of the current subscription.
     // Refresh from the backend so the displayed values are always current.
     try {
+      // A null subscription is a normal state (restaurant exists, no plan
+      // assigned yet), not an error — surface it as info, not a failure.
       const sub = await getMySubscription();
       setSubscription(sub);
-      setChangeSuccess("Billing details refreshed.");
-      setChangeError("");
-      setGatewayNotice("");
+      setRequestSuccess(
+        sub ? "Billing details refreshed." : "No subscription is currently assigned.",
+      );
+      setRequestError("");
     } catch (err) {
-      setChangeError(toSubscriptionApiError(err).message);
+      setRequestError(toSubscriptionApiError(err).message);
     }
   };
 
   const currentPlanData = plans.find(
     (plan) => plan.key === subscription?.planKey,
+  );
+
+  const hasPendingRequest = pendingRequests.some(
+    (r) => r.status === "PENDING",
   );
 
   // Compute the next-billing date from the subscription's endsAt (or startsAt
@@ -231,6 +264,20 @@ const BillingPage = () => {
                     </div>
                   )}
                   <div className="flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-slate-400" />
+                    <span className="text-slate-500">
+                      Started:{" "}
+                      <span className="font-bold text-slate-900">
+                        {subscription?.startsAt
+                          ? new Date(subscription.startsAt).toLocaleDateString(
+                              "en-IN",
+                              { day: "numeric", month: "short", year: "numeric" },
+                            )
+                          : "—"}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
                     <CreditCard className="h-4 w-4 text-slate-400" />
                     <span className="text-slate-500">
                       Next billing:{" "}
@@ -240,6 +287,16 @@ const BillingPage = () => {
                     </span>
                   </div>
                 </div>
+                {!subscription && (
+                  <div className="mt-4">
+                    <p className="text-sm font-medium text-slate-600">
+                      No subscription is currently assigned.
+                    </p>
+                    <p className="mt-1 text-sm text-slate-500">
+                      Contact the Super Admin for plan assignment.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Feature list for current plan (from the catalog when possible) */}
@@ -294,27 +351,66 @@ const BillingPage = () => {
               </button>
             </div>
 
-            {/* Feedback for the last plan change / manage action */}
-            {changeSuccess && (
+            {/* Feedback for the last plan request / manage action */}
+            {requestSuccess && (
               <p className="mt-4 text-xs font-medium text-emerald-600">
-                {changeSuccess}
+                {requestSuccess}
               </p>
             )}
-            {changeError && (
+            {requestError && (
               <p className="mt-4 text-xs font-medium text-red-600">
-                {changeError}
+                {requestError}
               </p>
             )}
-            {gatewayNotice && (
-              <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{gatewayNotice}</span>
+
+            {/* Pending plan-change requests for this restaurant */}
+            {pendingRequests.length > 0 && (
+              <div className="mt-5 rounded-xl border border-orange-100 bg-orange-50 p-4">
+                <h3 className="text-xs font-extrabold uppercase tracking-widest text-orange-600 mb-2">
+                  Your plan change requests
+                </h3>
+                <ul className="space-y-2 text-sm">
+                  {pendingRequests.map((r) => (
+                    <li key={r.id} className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-slate-700">
+                          {r.plan.name}
+                        </span>{" "}
+                        <span className="text-xs text-slate-500">
+                          {formatInr(r.plan.priceInr)}
+                        </span>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${
+                          r.status === "PENDING"
+                            ? "bg-amber-100 text-amber-700"
+                            : r.status === "APPROVED"
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-red-100 text-red-700"
+                        }`}
+                      >
+                        {r.status === "PENDING"
+                          ? "Pending approval"
+                          : r.status === "APPROVED"
+                            ? "Approved"
+                            : "Rejected"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {pendingRequests.some((r) => r.status === "PENDING") && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    A paid plan is not activated until the super admin approves
+                    your request and verifies your payment.
+                  </p>
+                )}
               </div>
             )}
 
             <p className="mt-4 text-xs text-slate-400">
-              Payment processing is not yet active. Your plan will be charged
-              after the payment gateway is connected.
+              Payments are received externally (cash / bank transfer) and
+              verified manually by the platform operator. No online payment is
+              processed by TableTap.
             </p>
           </section>
 
@@ -381,9 +477,11 @@ const BillingPage = () => {
 
                     <button
                       type="button"
-                      onClick={() => handleChangePlan(plan)}
+                      onClick={() => handleRequestPlanChange(plan)}
                       disabled={
-                        isCurrent || changing !== null
+                        isCurrent ||
+                        requesting !== null ||
+                        hasPendingRequest
                       }
                       className={`mt-5 inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-bold transition ${
                         isCurrent
@@ -393,17 +491,17 @@ const BillingPage = () => {
                             : "border border-orange-200 text-slate-700 hover:bg-orange-50 disabled:opacity-50"
                       }`}
                     >
-                      {changing === plan.key ? (
+                      {requesting === plan.key ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
-                          Switching...
+                          Requesting…
                         </>
                       ) : isCurrent ? (
                         "Current Plan"
                       ) : price > (subscription?.priceInr ?? 0) ? (
-                        "Upgrade"
+                        "Request upgrade"
                       ) : (
-                        "Switch"
+                        "Request switch"
                       )}
                     </button>
                   </article>

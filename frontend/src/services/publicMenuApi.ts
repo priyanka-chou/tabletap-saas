@@ -52,9 +52,13 @@ export interface PublicOrderInput {
 
 /** One line in the public-safe order/tracking DTO. */
 export interface PublicOrderLineItem {
+  /** Order-line id — the customer uses it to cancel this specific item. */
+  id: string;
   name: string;
   quantity: number;
   price: number;
+  /** Line cancellation state: "Active" | "Cancelled". */
+  status: string;
 }
 
 /**

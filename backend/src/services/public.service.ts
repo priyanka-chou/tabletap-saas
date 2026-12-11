@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import {
   generateOrderTrackingToken,
   hashOrderTrackingToken,
+  isValidOrderTrackingTokenFormat,
 } from "../utils/orderTrackingToken.js";
 import { ORDER_TRACKING_NOT_FOUND_MESSAGE } from "../validations/orders.validation.js";
 /**
@@ -167,9 +168,13 @@ export interface PublicCreateOrderInput {
  * included — no internal ids, no menu-item foreign keys.
  */
 export interface PublicOrderItem {
+  /** Order-line id — needed by the customer to cancel this specific item. */
+  id: string;
   name: string;
   quantity: number;
   price: number;
+  /** Line cancellation state: "Active" | "Cancelled". */
+  status: string;
 }
 
 /**
@@ -221,9 +226,11 @@ function toPublicOrderResponse(
     total: order.total,
     placedAt: order.placedAt,
     items: order.items.map((item) => ({
+      id: item.id,
       name: item.name,
       quantity: item.quantity,
       price: item.price,
+      status: item.status ?? "Active",
     })),
   };
 }
@@ -530,4 +537,221 @@ export async function getPublicOrderByTrackingToken(
     throw new AppError(ORDER_TRACKING_NOT_FOUND_MESSAGE, 404);
   }
   return toPublicOrderResponse(order, order.table?.number ?? null);
+}
+
+/**
+ * Cancel a public order by its tracking token (bearer capability, same
+ * credential as tracking — the caller can cancel only the order whose
+ * token they hold, never another customer's or restaurant's order).
+ *
+ * Policy: only an order still in "New" may be cancelled by the customer.
+ * Once preparation starts (Preparing or beyond, terminal states included)
+ * cancellation is refused with 409.
+ *
+ * Concurrency: the status pre-check is only a fast path for a precise
+ * error. The authoritative guard is the conditional
+ * `updateMany({ id, status: "New" })` — if the kitchen advanced the order
+ * between the lookup and the update, the count is 0 and we refuse with
+ * 409 instead of cancelling a Preparing order. On success the table is
+ * released (same terminal-state rule as the owner flow) and the
+ * restaurant's screens are notified via the existing Socket.IO event +
+ * stored notification, after the update has persisted.
+ *
+ * @throws AppError (404) generic tracking-link error for malformed/unknown tokens.
+ * @throws AppError (409) when the order is no longer in "New".
+ */
+export async function cancelPublicOrderByTrackingToken(
+  rawToken: string,
+): Promise<PublicOrderResponse> {
+  if (!isValidOrderTrackingTokenFormat(rawToken)) {
+    throw new AppError(ORDER_TRACKING_NOT_FOUND_MESSAGE, 404);
+  }
+  const trackingTokenHash = hashOrderTrackingToken(rawToken);
+  const order = await prisma.order.findUnique({
+    where: { trackingTokenHash },
+    include: { table: true },
+  });
+  if (!order) {
+    throw new AppError(ORDER_TRACKING_NOT_FOUND_MESSAGE, 404);
+  }
+  if (order.status !== "New") {
+    throw new AppError("This order can no longer be cancelled.", 409);
+  }
+
+  const result = await prisma.order.updateMany({
+    where: { id: order.id, status: "New" },
+    data: { status: "Cancelled" },
+  });
+  if (result.count !== 1) {
+    // Lost the race with a concurrent kitchen status change.
+    throw new AppError("This order can no longer be cancelled.", 409);
+  }
+
+  if (order.tableId) {
+    await prisma.table.updateMany({
+      where: { id: order.tableId, restaurantId: order.restaurantId },
+      data: { status: "Available" },
+    });
+  }
+
+  emitOrderEvent(order.restaurantId, "order:status", {
+    orderId: order.id,
+    status: "Cancelled",
+  });
+
+  try {
+    await createNotification({
+      restaurantId: order.restaurantId,
+      orderId: order.id,
+      type: "ORDER_STATUS",
+      title: "Order cancelled by customer",
+      message: order.table
+        ? `Order #${order.number} · Table ${order.table.number} was cancelled by the customer.`
+        : `Order #${order.number} was cancelled by the customer.`,
+    });
+  } catch (error) {
+    console.error("Failed to create cancellation notification:", error);
+  }
+
+  const updated = await prisma.order.findUniqueOrThrow({
+    where: { id: order.id },
+    include: { items: true, table: true },
+  });
+  return toPublicOrderResponse(updated, updated.table?.number ?? order.table?.number ?? null);
+}
+
+/**
+ * Cancel ONE line item of a public order, by tracking token.
+ *
+ * Eligibility: the parent order must still be "New" (preparation not
+ * started) and the item must belong to that order and still be Active.
+ * The item row is kept with status "Cancelled" (history is preserved);
+ * totals are recalculated from the remaining Active items using the same
+ * rules as order creation (DB prices, restaurant settings tax rate,
+ * stored discount). If every item is cancelled the parent order
+ * transitions to Cancelled and its table is released, matching the
+ * whole-order cancellation lifecycle.
+ *
+ * Concurrency: cancellations of items on the same order serialize on the
+ * order row lock (`SELECT … FOR UPDATE`) taken inside the transaction, and
+ * the item flip itself is a conditional update on `status: "Active"`. A
+ * simultaneous second cancellation therefore either re-reads fresh state
+ * after the first commits (correct totals both times) or is refused when
+ * the same item was already cancelled — totals cannot be corrupted by a
+ * stale read. After commit, the kitchen gets the specific item event
+ * (full updated order) plus the usual `order:status` event and a stored
+ * notification naming the cancelled item.
+ *
+ * @throws AppError (404) generic tracking-link error for malformed/unknown
+ *   tokens and for items that are not part of the token's order.
+ * @throws AppError (409) when the order is no longer New, or the item is
+ *   already cancelled.
+ */
+export async function cancelPublicOrderItemByTrackingToken(
+  rawToken: string,
+  itemId: string,
+): Promise<PublicOrderResponse> {
+  if (!isValidOrderTrackingTokenFormat(rawToken)) {
+    throw new AppError(ORDER_TRACKING_NOT_FOUND_MESSAGE, 404);
+  }
+  const trackingTokenHash = hashOrderTrackingToken(rawToken);
+  const order = await prisma.order.findUnique({
+    where: { trackingTokenHash },
+    include: { items: true, table: true, restaurant: true },
+  });
+  if (!order) {
+    throw new AppError(ORDER_TRACKING_NOT_FOUND_MESSAGE, 404);
+  }
+  if (order.status !== "New") {
+    throw new AppError("This order can no longer be cancelled.", 409);
+  }
+  const item = order.items.find((i) => i.id === itemId);
+  if (!item) {
+    // Not part of this order (another order's / restaurant's item, or
+    // nonexistent) — indistinguishable from an unknown link by design.
+    throw new AppError(ORDER_TRACKING_NOT_FOUND_MESSAGE, 404);
+  }
+  if (item.status === "Cancelled") {
+    throw new AppError("This item is already cancelled.", 409);
+  }
+
+  const settingsTaxRate =
+    order.restaurant.settings && typeof order.restaurant.settings === "object"
+      ? (order.restaurant.settings as { taxRate?: number }).taxRate
+      : undefined;
+  const taxRate = settingsTaxRate ?? 0;
+
+  let parentCancelled = false;
+  await prisma.$transaction(async (tx) => {
+    // Serialize cancellations (and status advances) on this order's row.
+    await tx.$queryRaw`SELECT id FROM "orders" WHERE id = ${order.id} FOR UPDATE`;
+
+    const fresh = await tx.order.findUnique({
+      where: { id: order.id },
+      select: { status: true },
+    });
+    if (!fresh || fresh.status !== "New") {
+      throw new AppError("This order can no longer be cancelled.", 409);
+    }
+
+    const flipped = await tx.orderItem.updateMany({
+      where: { id: itemId, orderId: order.id, status: "Active" },
+      data: { status: "Cancelled" },
+    });
+    if (flipped.count !== 1) {
+      throw new AppError("This item is already cancelled.", 409);
+    }
+
+    const remaining = await tx.orderItem.findMany({
+      where: { orderId: order.id, status: "Active" },
+    });
+    const subtotal = remaining.reduce((sum, i) => sum + i.price * i.quantity, 0);
+    const tax = Math.round(subtotal * taxRate);
+    const total = Math.max(0, subtotal + tax - order.discount);
+    parentCancelled = remaining.length === 0;
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        ...(parentCancelled ? { status: "Cancelled" } : {}),
+        subtotal,
+        tax,
+        total,
+      },
+    });
+
+    if (parentCancelled && order.tableId) {
+      await tx.table.updateMany({
+        where: { id: order.tableId, restaurantId: order.restaurantId },
+        data: { status: "Available" },
+      });
+    }
+  });
+
+  const updated = await prisma.order.findUniqueOrThrow({
+    where: { id: order.id },
+    include: { items: true, table: true },
+  });
+
+  emitOrderEvent(order.restaurantId, "order:item-cancelled", updated);
+  emitOrderEvent(order.restaurantId, "order:status", {
+    orderId: order.id,
+    status: updated.status,
+  });
+
+  try {
+    await createNotification({
+      restaurantId: order.restaurantId,
+      orderId: order.id,
+      type: "ORDER_STATUS",
+      title: "Item cancelled by customer",
+      message: order.table
+        ? `Order #${order.number} · Table ${order.table.number}: ${item.name} ×${item.quantity} cancelled by the customer.${parentCancelled ? " Order cancelled." : ""}`
+        : `Order #${order.number}: ${item.name} ×${item.quantity} cancelled by the customer.${parentCancelled ? " Order cancelled." : ""}`,
+    });
+  } catch (error) {
+    console.error("Failed to create item-cancellation notification:", error);
+  }
+
+  return toPublicOrderResponse(updated, updated.table?.number ?? order.table?.number ?? null);
 }
