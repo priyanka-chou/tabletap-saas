@@ -11,7 +11,6 @@ import {
   ShoppingBag,
   Table2,
   UtensilsCrossed,
-  Users,
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -30,7 +29,6 @@ const navItems: NavItem[] = [
   { label: "Tables", icon: Table2, to: "/restaurant/tables" },
   { label: "Orders", icon: ShoppingBag, to: "/restaurant/orders" },
   { label: "Kitchen", icon: CookingPot, to: "/restaurant/kitchen" },
-  { label: "Staff", icon: Users, to: "/restaurant/staff" },
   { label: "Reports", icon: BarChart3, to: "/restaurant/reports" },
   { label: "Billing", icon: ReceiptText, to: "/restaurant/billing" },
   { label: "Settings", icon: Settings, to: "/restaurant/settings" },

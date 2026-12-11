@@ -13,7 +13,6 @@ import MenuPage from "./pages/MenuPage";
 import TablesPage from "./pages/TablesPage";
 import OrdersPage from "./pages/OrdersPage";
 import KitchenPage from "./pages/KitchenPage";
-import StaffPage from "./pages/StaffPage";
 import ReportsPage from "./pages/ReportsPage";
 import BillingPage from "./pages/BillingPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -54,7 +53,6 @@ const App = () => (
         <Route path="/restaurant/tables" element={<TablesPage />} />
         <Route path="/restaurant/orders" element={<OrdersPage />} />
         <Route path="/restaurant/kitchen" element={<KitchenPage />} />
-        <Route path="/restaurant/staff" element={<StaffPage />} />
         <Route path="/restaurant/reports" element={<ReportsPage />} />
         <Route path="/restaurant/billing" element={<BillingPage />} />
         <Route path="/restaurant/settings" element={<SettingsPage />} />
