@@ -62,6 +62,9 @@ function parseOptionalDate(raw: string | undefined, field: string): Date | undef
   return d;
 }
 
+/** Hard cap for any single orders-list response (paginated or `limit`). */
+const MAX_ORDERS_PAGE_SIZE = 100;
+
 function parsePositiveInt(raw: string | undefined, field: string): number | undefined {
   if (raw === undefined || raw === "") return undefined;
   const n = Number(raw);
@@ -89,7 +92,10 @@ export const getOrdersHandler = asyncHandler(
       const result = await getOrdersPage(restaurantId, {
         status,
         page: page ?? 1,
-        pageSize: pageSize ?? 20,
+        // Default 20 preserved; oversized requests capped at the max so a
+        // client cannot pull unbounded result sets in one response. The
+        // envelope reports this effective (capped) pageSize.
+        pageSize: Math.min(pageSize ?? 20, MAX_ORDERS_PAGE_SIZE),
         from,
         to,
       });
@@ -103,9 +109,12 @@ export const getOrdersHandler = asyncHandler(
     }
 
     // Non-paginated list (existing behavior, now also supports date filters).
+    // The same effective cap applies here as to paginated pageSize: an
+    // omitted limit defaults to the cap instead of returning unbounded rows.
+    const rawLimit = parsePositiveInt(query.limit, "limit");
     const orders = await getOrders(restaurantId, {
       status,
-      limit: parsePositiveInt(query.limit, "limit"),
+      limit: Math.min(rawLimit ?? MAX_ORDERS_PAGE_SIZE, MAX_ORDERS_PAGE_SIZE),
       from,
       to,
     });

@@ -20,7 +20,6 @@ export type OrderWithTable = Order & {
 
 export interface CreateOrderData {
   tableId?: string | null;
-  number: number;
   status: string;
   subtotal: number;
   tax: number;
@@ -105,7 +104,6 @@ export interface OrderRepository {
     id: string,
     data: Prisma.OrderUpdateInput,
   ): Promise<Order>;
-  nextOrderNumber(restaurantId: string): Promise<number>;
 }
 
 export class OrderRepositoryImpl implements OrderRepository {
@@ -179,8 +177,11 @@ export class OrderRepositoryImpl implements OrderRepository {
   /**
    * Create an order and its items in a single transaction.
    *
-   * The number is computed by the service layer (it reads the current max
-   * number and increments), so the repository only persists.
+   * The human-readable number is allocated INSIDE the transaction under a
+   * per-restaurant advisory lock: concurrent creators serialize on the
+   * lock, then each computes max+1 against the latest committed rows, so
+   * numbers stay unique per restaurant (different restaurants may reuse
+   * the same number) without a schema-level unique constraint.
    */
   async create(restaurantId: string, data: CreateOrderData): Promise<Order> {
     // Idempotent create: when a request carrying an already-used orderKey
@@ -197,11 +198,16 @@ export class OrderRepositoryImpl implements OrderRepository {
     if (existing) return existing;
 
     return prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${restaurantId}))`;
+      const max = await tx.order.aggregate({
+        where: { restaurantId },
+        _max: { number: true },
+      });
       const order = await tx.order.create({
         data: {
           restaurantId,
           tableId: data.tableId ?? null,
-          number: data.number,
+          number: (max._max.number ?? 0) + 1,
           status: data.status,
           subtotal: data.subtotal,
           tax: data.tax,
@@ -249,18 +255,6 @@ export class OrderRepositoryImpl implements OrderRepository {
       where: { id: updated.id },
       include: { items: true, table: { select: { id: true, number: true } } },
     });
-  }
-
-  /**
-   * Return the next order number for a restaurant: (max number + 1), or
-   * 1 when no orders exist yet.
-   */
-  async nextOrderNumber(restaurantId: string): Promise<number> {
-    const result = await prisma.order.aggregate({
-      where: { restaurantId },
-      _max: { number: true },
-    });
-    return (result._max.number ?? 0) + 1;
   }
 
   private async assertOrderBelongsToRestaurant(

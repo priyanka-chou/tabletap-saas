@@ -394,12 +394,8 @@ export async function createPublicOrder(
     }
   }
 
-  // Next order number (scoped to this restaurant).
-  const maxNum = await prisma.order.aggregate({
-    where: { restaurantId: restaurant.id },
-    _max: { number: true },
-  });
-  const number = (maxNum._max.number ?? 0) + 1;
+  // Next order number is allocated inside the creation transaction below,
+  // under a per-restaurant advisory lock (see the transaction).
 
   // Generate the customer's tracking capability. Only the SHA-256 hash is
   // persisted (inside the transaction); the raw token is returned exactly once
@@ -418,6 +414,16 @@ export async function createPublicOrder(
   let createdOrder: Order;
   try {
     createdOrder = await prisma.$transaction(async (tx) => {
+      // Serialize number allocation per restaurant (same pattern as the
+      // owner-order repository): concurrent creators queue on the lock,
+      // then each computes max+1 against the latest committed rows, so
+      // displayed numbers stay unique per restaurant.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${restaurant.id}))`;
+      const maxNum = await tx.order.aggregate({
+        where: { restaurantId: restaurant.id },
+        _max: { number: true },
+      });
+      const number = (maxNum._max.number ?? 0) + 1;
       const created = await tx.order.create({
         data: {
           restaurantId: restaurant.id,

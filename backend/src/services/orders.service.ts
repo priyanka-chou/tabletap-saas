@@ -164,11 +164,10 @@ export async function createOrder(
   const tax = Math.round(subtotal * taxRate);
   const total = Math.max(0, subtotal + tax - discount);
 
-  const number = await orderRepository.nextOrderNumber(restaurantId);
-
+  // The human-readable number is allocated by the repository inside the
+  // creation transaction under a per-restaurant advisory lock.
   const createData: CreateOrderData = {
     tableId: tableId ?? null,
-    number,
     status: "New",
     subtotal,
     tax,
