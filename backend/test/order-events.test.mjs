@@ -8,7 +8,7 @@ import "dotenv/config";
 /**
  * E2E tests for the Socket.IO order-event layer.
  *
- * These run against a *live* backend (http://localhost:3001) and the real
+ * These run against a *live* backend (http://localhost:3101) and the real
  * PostgreSQL database. Start the backend first:
  *
  *   npm run dev          (in backend/)
@@ -29,11 +29,36 @@ import "dotenv/config";
  * test.
  */
 
-const API = process.env.TEST_API_URL ?? "http://localhost:3001/api";
+const API = process.env.TEST_API_URL ?? "http://localhost:3101/api";
+
+/* Test-isolation safety guard: refuse to run against anything but the
+ * disposable test DB (tabletap_test_audit) via the test backend (:3101).
+ * The runner supplies DATABASE_URL / TEST_API_URL in the environment;
+ * dotenv does not override already-set env vars. Aborts before any
+ * DB connection/mutation if either target is wrong. */
+{
+  const __db = (() => {
+    try { return new URL(process.env.DATABASE_URL).pathname.replace(/^\//, ""); }
+    catch { return ""; }
+  })();
+  if (__db !== "tabletap_test_audit" || !API.includes(":3101")) {
+    throw new Error(
+      `Refusing unsafe test target: DATABASE_URL db="${__db}" (want tabletap_test_audit), API="${API}" (want port 3101). Aborting before any DB mutation.`
+    );
+  }
+}
 const HEALTH_URL =
-  process.env.TEST_HEALTH_URL ?? "http://localhost:3001/health";
+  process.env.TEST_HEALTH_URL ?? "http://localhost:3101/health";
 const SOCKET_HOST =
-  process.env.SOCKET_HOST ?? "http://localhost:3001";
+  process.env.SOCKET_HOST ?? "http://localhost:3101";
+
+/* Same refusal for the health/socket targets: never silently fall back to
+ * the development backend (:3001). */
+if (!HEALTH_URL.includes(":3101") || !SOCKET_HOST.includes(":3101")) {
+  throw new Error(
+    `Refusing unsafe test target: HEALTH_URL="${HEALTH_URL}", SOCKET_HOST="${SOCKET_HOST}" (want port 3101). Aborting before any DB mutation.`
+  );
+}
 const SECRET = process.env.JWT_SECRET;
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
 

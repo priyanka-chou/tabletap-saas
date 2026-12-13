@@ -36,7 +36,24 @@ function randomKey(tag) {
 }
 
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
-const API = "http://localhost:3001/api";
+const API = process.env.TEST_API_URL ?? "http://localhost:3001/api";
+
+/* Test-isolation safety guard: refuse to run against anything but the
+ * disposable test DB (tabletap_test_audit) via the test backend (:3101).
+ * The runner supplies DATABASE_URL / TEST_API_URL in the environment;
+ * dotenv does not override already-set env vars. Aborts before any
+ * DB connection/mutation if either target is wrong. */
+{
+  const __db = (() => {
+    try { return new URL(process.env.DATABASE_URL).pathname.replace(/^\//, ""); }
+    catch { return ""; }
+  })();
+  if (__db !== "tabletap_test_audit" || !API.includes(":3101")) {
+    throw new Error(
+      `Refusing unsafe test target: DATABASE_URL db="${__db}" (want tabletap_test_audit), API="${API}" (want port 3101). Aborting before any DB mutation.`
+    );
+  }
+}
 const SECRET = process.env.JWT_SECRET;
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL;
 if (!SECRET) {
@@ -198,7 +215,11 @@ async function main() {
   const reports = await call("GET", "/reports?range=Today", { auth: ownerTok });
   check("Reports (range=Today) fetches OK → 200", reports.status === 200, reports);
   const rep = reports.json?.data ?? {};
-  const todayStr = new Date().toISOString().slice(0, 10);
+  // Reports buckets are local wall-clock days (see reports.validation.ts),
+  // so compute "today" in local time — toISOString() is UTC and disagrees
+  // with the local date near midnight on non-UTC hosts (e.g. IST).
+  const nowLocal = new Date();
+  const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, "0")}-${String(nowLocal.getDate()).padStart(2, "0")}`;
   const todayBucket = (rep.sales?.daily ?? []).find((d) => d.date === todayStr);
   check(
     "Reports: today's daily bucket includes this order's revenue + count",

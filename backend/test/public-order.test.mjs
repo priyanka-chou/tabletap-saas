@@ -25,6 +25,23 @@ import "dotenv/config";
  */
 
 const API = process.env.TEST_API_URL ?? "http://localhost:3001/api";
+
+/* Test-isolation safety guard: refuse to run against anything but the
+ * disposable test DB (tabletap_test_audit) via the test backend (:3101).
+ * The runner supplies DATABASE_URL / TEST_API_URL in the environment;
+ * dotenv does not override already-set env vars. Aborts before any
+ * DB connection/mutation if either target is wrong. */
+{
+  const __db = (() => {
+    try { return new URL(process.env.DATABASE_URL).pathname.replace(/^\//, ""); }
+    catch { return ""; }
+  })();
+  if (__db !== "tabletap_test_audit" || !API.includes(":3101")) {
+    throw new Error(
+      `Refusing unsafe test target: DATABASE_URL db="${__db}" (want tabletap_test_audit), API="${API}" (want port 3101). Aborting before any DB mutation.`
+    );
+  }
+}
 const HEALTH_URL =
   process.env.TEST_HEALTH_URL ?? "http://localhost:3001/health";
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL });

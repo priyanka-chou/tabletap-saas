@@ -20,7 +20,24 @@ import "dotenv/config";
  * end, so the suite is safe to re-run.
  */
 
-const API = "http://localhost:3001/api";
+const API = process.env.TEST_API_URL ?? "http://localhost:3001/api";
+
+/* Test-isolation safety guard: refuse to run against anything but the
+ * disposable test DB (tabletap_test_audit) via the test backend (:3101).
+ * The runner supplies DATABASE_URL / TEST_API_URL in the environment;
+ * dotenv does not override already-set env vars. Aborts before any
+ * DB connection/mutation if either target is wrong. */
+{
+  const __db = (() => {
+    try { return new URL(process.env.DATABASE_URL).pathname.replace(/^\//, ""); }
+    catch { return ""; }
+  })();
+  if (__db !== "tabletap_test_audit" || !API.includes(":3101")) {
+    throw new Error(
+      `Refusing unsafe test target: DATABASE_URL db="${__db}" (want tabletap_test_audit), API="${API}" (want port 3101). Aborting before any DB mutation.`
+    );
+  }
+}
 const SECRET = process.env.JWT_SECRET;
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
 
@@ -362,15 +379,28 @@ test("missing FREE_TRIAL plan returns a clear 500 error", async () => {
     ["otp-noplan-" + f.suffix, email, otpHash],
   );
 
-  // Temporarily delete the FREE_TRIAL plan to simulate missing config
-  // First remove all subscriptions referencing it (FK constraint).
-  await client.query('DELETE FROM subscriptions');
-  const freeTrialPlan = await client.query(
-    'SELECT id FROM plans WHERE key = $1',
+  // Temporarily delete the FREE_TRIAL plan to simulate missing config.
+  // Snapshot the plan row and every row referencing it (subscriptions +
+  // plan-change requests) so the simulation can be fully undone afterwards:
+  // an earlier version deleted ALL subscriptions and reseeded the plan under
+  // a new id, silently destroying shared test-DB baseline data.
+  const planSnap = await client.query(
+    "SELECT * FROM plans WHERE key = $1",
     ["FREE_TRIAL"],
   );
-  assert.equal(freeTrialPlan.rows.length, 1, "FREE_TRIAL plan should exist in seed");
+  assert.equal(planSnap.rows.length, 1, "FREE_TRIAL plan should exist in seed");
+  const planRow = planSnap.rows[0];
+  const subSnap = await client.query(
+    'SELECT * FROM subscriptions WHERE "planId" = $1',
+    [planRow.id],
+  );
+  const reqSnap = await client.query(
+    'SELECT * FROM plan_change_requests WHERE "planId" = $1',
+    [planRow.id],
+  );
 
+  await client.query('DELETE FROM subscriptions WHERE "planId" = $1', [planRow.id]);
+  await client.query('DELETE FROM plan_change_requests WHERE "planId" = $1', [planRow.id]);
   await client.query('DELETE FROM plans WHERE key = $1', ["FREE_TRIAL"]);
 
   try {
@@ -405,12 +435,28 @@ test("missing FREE_TRIAL plan returns a clear 500 error", async () => {
     );
     assert.equal(restByEmail.rows.length, 0, "no restaurant should exist after rollback");
   } finally {
-    // Re-seed the FREE_TRIAL plan so other tests aren't affected
+    // Restore the original FREE_TRIAL plan row (same id) plus every
+    // subscription / plan-change request that referenced it, and drop this
+    // test's pending/OTP rows (the rolled-back verify created no user, so
+    // the suite-level cleanup keyed by userId cannot reach them).
+    await client.query('DELETE FROM plans WHERE key = $1', ["FREE_TRIAL"]).catch(() => {});
     await client.query(
-      `INSERT INTO plans (id, key, name, "priceInr", tagline, "maxTables", "maxMenuItems")
-       VALUES ($1, 'FREE_TRIAL', 'Free Trial', 0, 'Perfect for small restaurants', NULL, NULL)
-       ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, "priceInr" = EXCLUDED."priceInr"`,
-      ["plan-reseed-" + f.suffix],
+      'INSERT INTO plans (id, key, name, "priceInr", tagline, "maxTables", "maxMenuItems") VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [planRow.id, planRow.key, planRow.name, planRow.priceInr, planRow.tagline, planRow.maxTables, planRow.maxMenuItems],
     );
+    for (const s of subSnap.rows) {
+      await client.query(
+        'INSERT INTO subscriptions (id, "restaurantId", "planId", status, "startsAt", "endsAt", "createdAt") VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING',
+        [s.id, s.restaurantId, s.planId, s.status, s.startsAt, s.endsAt, s.createdAt],
+      ).catch(() => {});
+    }
+    for (const r of reqSnap.rows) {
+      await client.query(
+        'INSERT INTO plan_change_requests (id, "restaurantId", "planId", "paymentReference", status, "reviewedBy", "reviewedAt", "adminNote", "createdAt", "updatedAt") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING',
+        [r.id, r.restaurantId, r.planId, r.paymentReference, r.status, r.reviewedBy, r.reviewedAt, r.adminNote, r.createdAt, r.updatedAt],
+      ).catch(() => {});
+    }
+    await client.query("DELETE FROM otp_verifications WHERE email = $1", [email]).catch(() => {});
+    await client.query("DELETE FROM pending_users WHERE email = $1", [email]).catch(() => {});
   }
 });

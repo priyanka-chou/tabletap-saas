@@ -17,7 +17,9 @@
     "test:reports": "npm run build && node --test test/reports-unit.test.mjs",
     "test:public-cancel": "npm run build && node --test test/public-order-cancel-unit.test.mjs",
     "test:public-cancel-item": "npm run build && node --test test/public-order-item-cancel-unit.test.mjs",
-    "test:orders-pagination": "npm run build && node --test test/orders-pagination-unit.test.mjs"
+    "test:orders-pagination": "npm run build && node --test test/orders-pagination-unit.test.mjs",
+    "test:settings-validation": "npm run build && node --test test/settings-validation-unit.test.mjs",
+    "test:error-handler": "npm run build && node --test test/error-handler-unit.test.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
