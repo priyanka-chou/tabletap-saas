@@ -181,14 +181,17 @@ export const verifyResetOtpHandler = asyncHandler(
  */
 export const resetPasswordHandler = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
-    const { password } = req.body as { password: string };
+    const { resetToken, password } = req.body as {
+      resetToken: string;
+      password: string;
+    };
     const resetUser = (req as { resetUser?: { id: string } }).resetUser;
 
     if (!resetUser) {
       throw new AppError("Invalid reset token", 401);
     }
 
-    await resetPassword(resetUser.id, password);
+    await resetPassword(resetUser.id, password, resetToken);
 
     successResponse(res, 200, "Password reset successfully");
   },

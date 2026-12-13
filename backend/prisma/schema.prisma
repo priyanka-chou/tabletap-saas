@@ -108,6 +108,24 @@ model OtpVerification {
   @@map("otp_verifications")
 }
 
+// One row per consumed password-reset token (SHA-256 hash of the JWT).
+// Kept separate from otp_verifications so a new forgot-password request
+// (which purges pending RESET_PASSWORD OTPs) can never resurrect a used
+// token. Rows are retained permanently; the JWT's own expiry is enforced
+// by the reset-token middleware, so a consumed token stays unusable for
+// its entire lifetime regardless of later reset flows.
+model UsedResetToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  email     String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([email])
+  @@map("used_reset_tokens")
+}
+
 // One row per restaurant. Created alongside its owner when the REGISTRATION
 // OTP is verified.
 model Restaurant {

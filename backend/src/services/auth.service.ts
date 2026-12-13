@@ -1,4 +1,5 @@
 import bcrypt from "bcrypt";
+import jwt from "jsonwebtoken";
 import { createHash } from "node:crypto";
 import {
   OtpType as OtpTypeEnum,
@@ -585,18 +586,60 @@ export async function verifyResetOtp(
  * the resetTokenMiddleware before this runs; this function is responsible
  * for hashing + persisting the new password for the token's user.
  *
- * @throws AppError (401) if no user row exists for the token's id.
+ * Single-use: the caller passes the reset token; a consumed record in
+ * the dedicated `used_reset_tokens` table rejects replays. That table is
+ * never purged by the forgot-password OTP cleanup, so a used token stays
+ * unusable even after later reset flows.
+ *
+ * @throws AppError (401) if no user row exists for the token's id, or if
+ *         the token was already used.
  */
-export async function resetPassword(userId: string, password: string): Promise<void> {
+export async function resetPassword(
+  userId: string,
+  password: string,
+  resetToken?: string,
+): Promise<void> {
   // 1. Confirm the user still exists.
   const user = await authRepository.findUserById(userId);
   if (!user) {
     throw new AppError("Invalid reset token", 401);
   }
 
-  // 2. Hash the new password and persist it.
+  const tokenHash = resetToken ? hashOtp(resetToken) : null;
   const passwordHash = await bcrypt.hash(password, 10);
-  await authRepository.updateUserPassword(user.id, passwordHash);
+
+  // 2. Update the password and record the consumed token atomically; the
+  //    unique tokenHash constraint backstops concurrent replays (P2002).
+  try {
+    await prisma.$transaction(async (tx) => {
+      if (tokenHash) {
+        const used = await tx.usedResetToken.findUnique({
+          where: { tokenHash },
+        });
+        if (used) {
+          throw new AppError("Reset token has already been used", 401);
+        }
+      }
+      await tx.user.update({
+        where: { id: user.id },
+        data: { password: passwordHash },
+      });
+      if (tokenHash) {
+        const decoded = jwt.decode(resetToken as string) as jwt.JwtPayload | null;
+        const expiresAt = decoded?.exp
+          ? new Date(decoded.exp * 1000)
+          : new Date(Date.now() + 10 * 60_000);
+        await tx.usedResetToken.create({
+          data: { tokenHash, userId: user.id, email: user.email, expiresAt },
+        });
+      }
+    });
+  } catch (err) {
+    if ((err as { code?: string })?.code === "P2002") {
+      throw new AppError("Reset token has already been used", 401);
+    }
+    throw err;
+  }
 }
 
 /**
