@@ -21,6 +21,7 @@ export class ValidationError extends Error {
  *
  * - Known AppError instances: respond with their pre-defined HTTP status.
  * - Known ValidationError instances: respond 400.
+ * - Malformed JSON bodies (body-parser entity.parse.failed): respond 400.
  * - Prisma unique-constraint errors (P2002): map to a 409 response.
  * - Prisma record-not-found errors (P2025): map to a 404 response.
  *   Thrown by the repositories' `assertBelongsToRestaurant` guards when a
@@ -55,6 +56,38 @@ export function errorHandler(
     res.status(400).json({
       success: false,
       message: err.message,
+    });
+    return;
+  }
+
+  // Malformed JSON request bodies (express.json() / body-parser): a client
+  // syntax error, never a server fault. body-parser marks these SyntaxErrors
+  // with `type: "entity.parse.failed"`.
+  if (
+    err instanceof SyntaxError &&
+    (err as { type?: string }).type === "entity.parse.failed"
+  ) {
+    res.status(400).json({
+      success: false,
+      message: "Request body must be valid JSON",
+    });
+    return;
+  }
+
+  // Multer upload errors (menu image uploads): a too-large file or a
+  // rejected file type is a client error (400), not a server fault. The
+  // menu route's fileFilter also throws a plain Error for non-images.
+  if (
+    err instanceof Error &&
+    (err.name === "MulterError" || err.message === "Only image files are allowed")
+  ) {
+    const code = (err as { code?: string }).code;
+    res.status(400).json({
+      success: false,
+      message:
+        code === "LIMIT_FILE_SIZE"
+          ? "Image file is too large (max 5 MB)"
+          : err.message,
     });
     return;
   }
