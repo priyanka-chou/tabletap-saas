@@ -115,6 +115,12 @@ function randomOrderKey(): string {
 const OrdersPage = () => {
   const { user } = useAuthUser();
   const [orders, setOrders] = useState<Order[]>([]);
+  // Synchronous mirror of `orders` for dedupe checks inside socket handlers
+  // (their closures can be stale between renders).
+  const ordersRef = useRef<Order[]>([]);
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [statusFilter, setStatusFilter] = useState<OrderStatus | "All">("All");
@@ -211,11 +217,19 @@ const OrdersPage = () => {
       // is browsing an earlier page. (It will show when they navigate
       // back to page 1.)
       if (page !== 1) return;
+      // Skip if the order is already present (avoids duplicates when the
+      // user just created it locally or another tab already added it).
+      // Checked against the ref mirror so the total only moves when a row
+      // is actually inserted (state updaters must stay pure).
+      if (ordersRef.current.some((o) => o.id === order.id)) return;
       setOrders((prev) =>
-        // Skip if the order is already present (avoids duplicates when
-        // the user just created it locally or another tab already added it).
         prev.some((o) => o.id === order.id) ? prev : [order, ...prev],
       );
+      setTotal((prevTotal) => {
+        const nextTotal = prevTotal + 1;
+        setTotalPages(Math.max(1, Math.ceil(nextTotal / pageSize)));
+        return nextTotal;
+      });
     };
 
     const onStatus = (payload: { orderId: string; status: OrderStatus }) => {
