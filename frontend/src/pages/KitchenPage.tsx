@@ -230,11 +230,22 @@ const KitchenPage = () => {
       refreshForOrder(order.id, order.status);
     };
 
+    // On (re)connect, refetch every column: events emitted while this
+    // client was disconnected are gone (the server does not replay), and
+    // only a fresh REST read reflects what changed meanwhile. The initial
+    // mount fetch and this overlap safely — per-column sequence guards
+    // discard stale responses.
+    const onConnect = () => {
+      void fetchAllColumns();
+    };
+
+    socket.on("connect", onConnect);
     socket.on("order:new", onNewOrder);
     socket.on("order:status", onStatus);
     socket.on("order:item-cancelled", onItemCancelled);
 
     return () => {
+      socket.off("connect", onConnect);
       socket.off("order:new", onNewOrder);
       socket.off("order:status", onStatus);
       socket.off("order:item-cancelled", onItemCancelled);

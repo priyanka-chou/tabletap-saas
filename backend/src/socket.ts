@@ -40,13 +40,21 @@ export interface VerifiedClaims {
 }
 
 /**
- * Read the JWT from a socket handshake request. Mirrors the REST `extractToken`:
- * `Authorization: Bearer <token>` header first, then the httpOnly `token`
- * cookie (set at login).
+ * Read the JWT from a socket handshake request. Priority: the Socket.IO
+ * `auth` payload token (the web client re-reads the stored token on EVERY
+ * connect/reconnect via an auth callback, so it is never stale), then the
+ * `Authorization: Bearer <token>` header, then the httpOnly `token` cookie
+ * (set at login). Mirrors the REST `extractToken` fallbacks.
  */
-function extractSocketToken(req: {
-  headers: { authorization?: string; cookie?: string };
-}): string | undefined {
+function extractSocketToken(
+  req: {
+    headers: { authorization?: string; cookie?: string };
+  },
+  authToken?: unknown,
+): string | undefined {
+  if (typeof authToken === "string" && authToken.trim()) {
+    return authToken.trim();
+  }
   const header = req.headers.authorization;
   if (typeof header === "string" && header.startsWith("Bearer ")) {
     const bearer = header.slice(7).trim();
@@ -138,13 +146,26 @@ export function initSocketIO(httpServer: http.Server): Server {
       ? { origin: corsOrigin, credentials: true }
       : { credentials: true };
 
-  io = new Server(httpServer, { cors: corsOptions });
+  // Connection-state recovery stays OFF: a recovered session would restore
+  // the PREVIOUS socket's room membership instead of seating from the new
+  // handshake's verified claims — after a token rotation that would keep
+  // the client in the old tenant's room (wrong-tenant event leak). Every
+  // reconnect must re-run handshake auth + room seating; clients recover
+  // missed updates via REST refetch on connect (e.g. KitchenPage).
+  io = new Server(httpServer, {
+    cors: corsOptions,
+    // A zero disconnection window means no session is ever recovered:
+    // every reconnect is a fresh handshake (auth + seating re-evaluated).
+    connectionStateRecovery: { maxDisconnectionDuration: 0 },
+  });
 
   // Authenticate the handshake. A failure rejects the connection (401) so
   // unauthenticated or invalid tokens never open a socket.
   io.use(async (socket, next) => {
     try {
-      const claims = verifySocketToken(extractSocketToken(socket.request));
+      const claims = verifySocketToken(
+        extractSocketToken(socket.request, socket.handshake.auth?.token),
+      );
       if (!claims) {
         return next(new Error("unauthorized"));
       }
@@ -152,6 +173,38 @@ export function initSocketIO(httpServer: http.Server): Server {
       const restaurant = await restaurantRepository.findRestaurantByOwnerId(
         claims.id,
       );
+
+      // Mirror REST `authenticate`: the configured super admin (identified
+      // by the ADMIN_EMAIL env var) is exempt from the suspension/expiry
+      // gates so they can never be locked out of the panel. Ordinary owners
+      // are gated identically on both transports — a suspended restaurant
+      // or an expired subscription must not receive live order events
+      // through a socket while REST correctly blocks the same user.
+      const isSuperAdmin =
+        typeof process.env.ADMIN_EMAIL === "string" &&
+        claims.email.trim().toLowerCase() ===
+          process.env.ADMIN_EMAIL.trim().toLowerCase();
+
+      if (restaurant && !isSuperAdmin) {
+        if (restaurant.status !== "Active") {
+          return next(new Error("unauthorized"));
+        }
+        const sub =
+          await restaurantRepository.findSubscriptionByRestaurantId(
+            restaurant.id,
+          );
+        if (sub) {
+          const now = Date.now();
+          const isExpired =
+            sub.status === "EXPIRED" ||
+            sub.status === "CANCELLED" ||
+            (sub.endsAt !== null && sub.endsAt.getTime() < now);
+          if (isExpired) {
+            return next(new Error("unauthorized"));
+          }
+        }
+      }
+
       if (restaurant) {
         (socket.data as { user?: SocketIOUser }).user = {
           ...claims,

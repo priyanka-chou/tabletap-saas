@@ -53,17 +53,29 @@ function socketUrl(): string {
 export function getSocket(): Socket {
   if (socket) return socket;
 
-  const token = getStoredToken();
-  const extraHeaders: Record<string, string> = {};
-  if (token) {
-    extraHeaders.Authorization = `Bearer ${token}`;
-  }
-
   socket = io(socketUrl(), {
     // Allow the browser to send the auth cookie with the handshake.
     withCredentials: true,
-    extraHeaders,
+    // Re-read the stored token on EVERY handshake (initial connect and
+    // every automatic reconnect) so a replaced/renewed token is used
+    // immediately — a token captured once at creation would go stale and
+    // make every reconnect fail with the old credential.
+    auth: (cb) => cb({ token: getStoredToken() ?? "" }),
     autoConnect: true,
+  });
+
+  // A rejected handshake (invalid/expired credentials, suspended or
+  // expired account) must not spin an endless reconnect loop against the
+  // same bad credentials: stop retrying and drop the singleton so the next
+  // getSocket() after re-login starts clean. The REST layer's 401 handling
+  // owns clearing the stored token and redirecting to /login.
+  socket.on("connect_error", (err) => {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.toLowerCase().includes("unauthorized")) {
+      const current = socket;
+      socket = null;
+      current?.disconnect();
+    }
   });
 
   return socket;
