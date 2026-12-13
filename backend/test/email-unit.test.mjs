@@ -3,62 +3,62 @@ import assert from "node:assert/strict";
 
 /**
  * Phase 10 — email service unit tests (no DB, no network):
- * configuration resolution precedence (SMTP > Brevo HTTP > none),
- * secure/port defaults, and HTML/text template shape.
+ * Brevo HTTP is the only delivery path (SMTP variables are ignored),
+ * configuration resolution, templates, and provider request handling
+ * with a stubbed global fetch.
  * Run: npm run build && node --test test/email-unit.test.mjs
  */
-import { resolveEmailConfig, buildOtpEmail } from "../dist/services/email.service.js";
+import {
+  resolveEmailConfig,
+  buildOtpEmail,
+  sendOtpEmail,
+} from "../dist/services/email.service.js";
 
 const base = { NODE_ENV: "test" };
 
-test("SMTP host wins over Brevo HTTP credentials", () => {
+test("Brevo credentials select brevo-http with configured sender/name", () => {
   const cfg = resolveEmailConfig({
+    ...base,
+    BREVO_API_KEY: "test-key",
+    BREVO_FROM_EMAIL: "from@x.com",
+    BREVO_FROM_NAME: "My Brand",
+  });
+  assert.equal(cfg.kind, "brevo-http");
+  assert.equal(cfg.fromAddress, "from@x.com");
+  assert.equal(cfg.fromName, "My Brand");
+});
+
+test("EMAIL_FROM is accepted as sender fallback; default name TableTap", () => {
+  const cfg = resolveEmailConfig({ ...base, BREVO_API_KEY: "k", EMAIL_FROM: "alt@x.com" });
+  assert.equal(cfg.kind, "brevo-http");
+  assert.equal(cfg.fromAddress, "alt@x.com");
+  assert.equal(cfg.fromName, "TableTap");
+});
+
+test("SMTP variables are completely ignored (no SMTP path exists)", () => {
+  const withSmtpOnly = resolveEmailConfig({
     ...base,
     SMTP_HOST: "smtp.gmail.com",
     SMTP_PORT: "465",
     SMTP_USER: "u@x.com",
     SMTP_PASS: "p",
     EMAIL_FROM: "from@x.com",
-    BREVO_API_KEY: "key",
-    BREVO_FROM_EMAIL: "brevo@x.com",
   });
-  assert.equal(cfg.kind, "smtp");
-  assert.equal(cfg.smtp.host, "smtp.gmail.com");
-  assert.equal(cfg.smtp.port, 465);
-  assert.equal(cfg.smtp.secure, true);
-  assert.equal(cfg.smtp.fromAddress, "from@x.com");
-  assert.equal(cfg.smtp.fromName, "TableTap");
-});
+  assert.equal(withSmtpOnly.kind, "none");
 
-test("Brevo SMTP relay shape: port 587 defaults secure=false", () => {
-  const cfg = resolveEmailConfig({
+  const smtpPlusBrevo = resolveEmailConfig({
     ...base,
     SMTP_HOST: "smtp-relay.brevo.com",
-    SMTP_USER: "login@brevo.com",
-    SMTP_PASS: "key",
-    EMAIL_FROM: "noreply@app.com",
+    BREVO_API_KEY: "k",
+    BREVO_FROM_EMAIL: "from@x.com",
   });
-  assert.equal(cfg.kind, "smtp");
-  assert.equal(cfg.smtp.port, 587);
-  assert.equal(cfg.smtp.secure, false);
+  assert.equal(smtpPlusBrevo.kind, "brevo-http");
 });
 
-test("SMTP_SECURE explicit values override port inference", () => {
-  const on587 = resolveEmailConfig({ ...base, SMTP_HOST: "h", SMTP_PORT: "587", SMTP_SECURE: "true", EMAIL_FROM: "a@b.c" });
-  assert.equal(on587.smtp.secure, true);
-  const off465 = resolveEmailConfig({ ...base, SMTP_HOST: "127.0.0.1", SMTP_PORT: "465", SMTP_SECURE: "false", EMAIL_FROM: "a@b.c" });
-  assert.equal(off465.smtp.secure, false);
-});
-
-test("no SMTP host + Brevo credentials -> brevo-http fallback", () => {
-  const cfg = resolveEmailConfig({ ...base, BREVO_API_KEY: "k", BREVO_FROM_EMAIL: "from@x.com" });
-  assert.equal(cfg.kind, "brevo-http");
-  assert.equal(cfg.fromAddress, "from@x.com");
-});
-
-test("nothing configured -> none (no silent Brevo use)", () => {
+test("missing key or sender -> none (never a fake success)", () => {
   assert.equal(resolveEmailConfig({ ...base }).kind, "none");
   assert.equal(resolveEmailConfig({ ...base, BREVO_API_KEY: "k" }).kind, "none");
+  assert.equal(resolveEmailConfig({ ...base, BREVO_FROM_EMAIL: "f@x.com" }).kind, "none");
 });
 
 test("templates carry the code in both parts with branding and expiry copy", () => {
@@ -71,5 +71,80 @@ test("templates carry the code in both parts with branding and expiry copy", () 
     assert.match(text, /5 minutes/);
     assert.match(html, /5 minutes/);
     assert.ok(!html.includes("<script"), "template must not contain scripts");
+  }
+});
+
+test("sendOtpEmail posts the Brevo shape (stubbed fetch, no network)", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevEnv = { ...process.env };
+  let captured = null;
+  globalThis.fetch = async (url, init) => {
+    captured = { url: String(url), init };
+    return { ok: true, status: 201, text: async () => "" };
+  };
+  process.env.BREVO_API_KEY = "test-key-not-real";
+  process.env.BREVO_FROM_EMAIL = "sender@test.local";
+  delete process.env.SMTP_HOST;
+  try {
+    await sendOtpEmail("rcpt@test.local", "123456");
+    assert.ok(captured, "fetch must be called");
+    assert.equal(new URL(captured.url).host, "api.brevo.com");
+    assert.equal(new URL(captured.url).pathname, "/v3/smtp/email");
+    assert.equal(captured.init.method, "POST");
+    assert.equal(captured.init.headers["api-key"], "test-key-not-real");
+    const body = JSON.parse(captured.init.body);
+    assert.deepEqual(body.to, [{ email: "rcpt@test.local", name: "TableTap User" }]);
+    assert.deepEqual(body.sender, { email: "sender@test.local", name: "TableTap" });
+    assert.match(body.subject, /TableTap signup code/);
+    assert.ok(body.textContent.includes("123456"));
+    assert.ok(body.htmlContent.includes("123456"));
+  } finally {
+    globalThis.fetch = prevFetch;
+    for (const k of ["BREVO_API_KEY", "BREVO_FROM_EMAIL"]) {
+      if (prevEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = prevEnv[k];
+    }
+  }
+});
+
+test("provider 401/500 and network failure reject (no fake success in production mode)", async () => {
+  const prevFetch = globalThis.fetch;
+  process.env.BREVO_API_KEY = "test-key-not-real";
+  process.env.BREVO_FROM_EMAIL = "sender@test.local";
+  try {
+    globalThis.fetch = async () => ({ ok: false, status: 401, text: async () => "unauthorized" });
+    await assert.rejects(() => sendOtpEmail("rcpt@test.local", "123456"), /401/);
+
+    globalThis.fetch = async () => ({ ok: false, status: 500, text: async () => "boom" });
+    await assert.rejects(() => sendOtpEmail("rcpt@test.local", "123456"), /500/);
+
+    globalThis.fetch = async () => { throw new Error("ECONNREFUSED-synthetic"); };
+    await assert.rejects(() => sendOtpEmail("rcpt@test.local", "123456"), /ECONNREFUSED/);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("development mode swallows provider failure with a generic log (no code leaked)", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevLog = console.error;
+  const logs = [];
+  console.error = (...args) => logs.push(args.join(" "));
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "development";
+  process.env.BREVO_API_KEY = "test-key-not-real";
+  process.env.BREVO_FROM_EMAIL = "sender@test.local";
+  try {
+    globalThis.fetch = async () => ({ ok: false, status: 401, text: async () => "unauthorized" });
+    const devSvc = await import(`../dist/services/email.service.js?dev=${Date.now()}`);
+    await devSvc.sendOtpEmail("rcpt@test.local", "654321"); // must resolve
+    const joined = logs.join("\n");
+    assert.ok(!joined.includes("654321"), "dev log must never contain the OTP");
+    assert.ok(!joined.includes("test-key-not-real"), "dev log must never contain the API key");
+  } finally {
+    globalThis.fetch = prevFetch;
+    console.error = prevLog;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
   }
 });

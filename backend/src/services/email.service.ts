@@ -1,122 +1,59 @@
 /**
  * Email service — transactional email for signup OTPs and password-reset
- * codes, delivered over standard SMTP (Gmail, Brevo SMTP relay, or any
- * SMTP provider) via nodemailer.
+ * codes, delivered exclusively via the Brevo HTTP API
+ * (POST https://api.brevo.com/v3/smtp/email). SMTP is intentionally not
+ * used anywhere in this codebase.
  *
  * Configuration (backend env only — never exposed to the frontend):
- *   SMTP_HOST     e.g. smtp.gmail.com / smtp-relay.brevo.com
- *   SMTP_PORT     465 (implicit TLS) or 587 (STARTTLS); default 587
- *   SMTP_SECURE   "true" for implicit TLS; defaults to true iff port 465
- *   SMTP_USER     provider login (optional for local sinks)
- *   SMTP_PASS     provider password / SMTP key
- *   EMAIL_FROM    verified sender address
- *   EMAIL_FROM_NAME  display name (default "TableTap")
+ *   BREVO_API_KEY     Brevo API key (https://app.brevo.com/account/api-keys)
+ *   BREVO_FROM_EMAIL  verified Brevo sender address
+ *   BREVO_FROM_NAME   sender display name (default "TableTap")
+ *   EMAIL_FROM_NAME   accepted alias for the display name (takes precedence)
  *
- * Legacy fallback: when SMTP_HOST is unset but BREVO_API_KEY +
- * BREVO_FROM_EMAIL are configured, delivery uses the Brevo HTTP API
- * (preserves existing deployments). When neither is configured, sends
- * throw in production; in development they fail soft (logged without
- * codes/tokens) so local flows keep working. OTPs and reset tokens are
- * never logged in any mode.
+ * Failure behavior: in production a provider/config failure propagates so
+ * callers never report false delivery success. In development the failure
+ * is swallowed with a generic log line (label + recipient + error code
+ * only — never OTPs, tokens, or credentials) so local flows keep working.
  */
-import nodemailer, { type Transporter } from "nodemailer";
 
 const BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
 
-/** True when running locally; delivery failures are swallowed (logged
- *  generically, without codes) only in this mode. */
+/** True when running locally; the dev fallback applies only in this mode. */
 const IS_DEV = process.env.NODE_ENV === "development";
 
-export interface SmtpSettings {
-  host: string;
-  port: number;
-  secure: boolean;
-  user?: string;
-  pass?: string;
-  fromAddress: string;
-  fromName: string;
-}
-
 export type EmailConfig =
-  | { kind: "smtp"; smtp: SmtpSettings }
   | { kind: "brevo-http"; apiKey: string; fromAddress: string; fromName: string }
   | { kind: "none" };
 
 /**
- * Resolve the active delivery configuration from environment variables.
+ * Resolve the delivery configuration from environment variables.
  * Pure (no I/O) so it can be unit-tested with synthetic env objects.
- * SMTP takes precedence; the Brevo HTTP API is the legacy fallback.
+ * Brevo HTTP is the only delivery path; there is no SMTP fallback.
  */
-export function resolveEmailConfig(env: NodeJS.ProcessEnv = process.env): EmailConfig {
-  const smtpHost = env.SMTP_HOST?.trim();
-  if (smtpHost) {
-    const port = Number.parseInt(env.SMTP_PORT ?? "", 10) || 587;
-    const secureRaw = env.SMTP_SECURE?.trim().toLowerCase();
-    const secure =
-      secureRaw === "true" || secureRaw === "1"
-        ? true
-        : secureRaw === "false" || secureRaw === "0"
-          ? false
-          : port === 465;
-    const user = env.SMTP_USER?.trim() || undefined;
-    const pass = env.SMTP_PASS || undefined;
-    const fromAddress =
-      env.EMAIL_FROM?.trim() || user || "no-reply@tabletap.local";
-    const fromName = env.EMAIL_FROM_NAME?.trim() || "TableTap";
-    return {
-      kind: "smtp",
-      smtp: { host: smtpHost, port, secure, user, pass, fromAddress, fromName },
-    };
-  }
-
+export function resolveEmailConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): EmailConfig {
   const apiKey = env.BREVO_API_KEY?.trim();
-  const fromEmail = env.BREVO_FROM_EMAIL?.trim() || env.EMAIL_FROM?.trim();
-  if (apiKey && fromEmail) {
+  const fromAddress = env.BREVO_FROM_EMAIL?.trim() || env.EMAIL_FROM?.trim();
+  if (apiKey && fromAddress) {
     return {
       kind: "brevo-http",
       apiKey,
-      fromAddress: fromEmail,
-      fromName: env.EMAIL_FROM_NAME?.trim() || "TableTap",
+      fromAddress,
+      fromName:
+        env.EMAIL_FROM_NAME?.trim() || env.BREVO_FROM_NAME?.trim() || "TableTap",
     };
   }
-
   return { kind: "none" };
 }
 
-let transporter: Transporter | null = null;
-
-/** Build (not cached) an SMTP transporter with bounded timeouts. */
-export function createTransporter(settings: SmtpSettings): Transporter {
-  return nodemailer.createTransport({
-    host: settings.host,
-    port: settings.port,
-    secure: settings.secure,
-    auth: settings.user ? { user: settings.user, pass: settings.pass ?? "" } : undefined,
-    connectionTimeout: 10_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 20_000,
-  });
-}
-
-function getTransporter(settings: SmtpSettings): Transporter {
-  if (!transporter) transporter = createTransporter(settings);
-  return transporter;
-}
-
 /**
- * Verify the configured transport is reachable/authenticated.
- * SMTP: performs a live verify handshake. Brevo HTTP: presence-only
- * (no cheap ping endpoint). Unconfigured: resolves false.
- * Never throws for connectivity reasons the caller may want to log —
- * SMTP verify errors propagate; boot code catches and logs generically.
+ * Configuration presence check used at boot. Brevo HTTP has no cheap ping
+ * endpoint, so this verifies configuration only (no network call) and
+ * never throws for connectivity reasons.
  */
 export async function verifyEmailConnection(): Promise<boolean> {
-  const config = resolveEmailConfig();
-  if (config.kind === "smtp") {
-    await getTransporter(config.smtp).verify();
-    return true;
-  }
-  return config.kind === "brevo-http";
+  return resolveEmailConfig().kind === "brevo-http";
 }
 
 // ─── Templates ─────────────────────────────────────────────────────────────
@@ -189,51 +126,40 @@ export function buildOtpEmail(
 async function deliver(email: string, content: OtpEmailContent): Promise<void> {
   const config = resolveEmailConfig();
 
-  if (config.kind === "smtp") {
-    await getTransporter(config.smtp).sendMail({
-      from: { name: config.smtp.fromName, address: config.smtp.fromAddress },
-      to: email,
+  if (config.kind !== "brevo-http") {
+    throw new Error(
+      "Email service is not configured. Set BREVO_API_KEY and BREVO_FROM_EMAIL.",
+    );
+  }
+
+  const response = await fetch(BREVO_API_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "api-key": config.apiKey,
+    },
+    body: JSON.stringify({
+      to: [{ email, name: "TableTap User" }],
+      sender: { email: config.fromAddress, name: config.fromName },
       subject: content.subject,
-      text: content.text,
-      html: content.html,
-    });
-    return;
-  }
+      textContent: content.text,
+      htmlContent: content.html,
+    }),
+  });
 
-  if (config.kind === "brevo-http") {
-    const response = await fetch(BREVO_API_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "api-key": config.apiKey,
-      },
-      body: JSON.stringify({
-        to: [{ email, name: "TableTap User" }],
-        sender: { email: config.fromAddress, name: config.fromName },
-        subject: content.subject,
-        textContent: content.text,
-        htmlContent: content.html,
-      }),
-    });
-    if (!response.ok) {
-      const body = await response.text().catch(() => "");
-      throw new Error(
-        `Brevo API request failed with status ${response.status}: ${body || "no response body"}`,
-      );
-    }
-    return;
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(
+      `Brevo API request failed with status ${response.status}: ${body || "no response body"}`,
+    );
   }
-
-  throw new Error(
-    "Email service is not configured. Set SMTP_HOST (with SMTP_PORT/SMTP_SECURE/SMTP_USER/SMTP_PASS/EMAIL_FROM) or BREVO_API_KEY + BREVO_FROM_EMAIL.",
-  );
 }
 
 /**
  * Run a delivery attempt. In development, failures are swallowed with a
- * generic log line (label + recipient + error code only — never the code
- * or any token) so local flows keep working; in production the original
- * error propagates so callers never report false delivery success.
+ * generic log line (label + recipient + error code only — never codes or
+ * tokens) so local flows keep working; in production the original error
+ * propagates so callers never report false delivery success.
  */
 async function sendWithFallback(
   label: string,
