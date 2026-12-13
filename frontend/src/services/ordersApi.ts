@@ -15,6 +15,10 @@ export interface OrderItem {
   name: string;
   quantity: number;
   price: number;
+  /** Line state sent by the backend: "Active" | "Cancelled". Customer-
+   *  cancelled lines are kept on the order for history and must not be
+   *  presented to the kitchen as active preparation work. */
+  status?: string;
 }
 
 export interface Order {

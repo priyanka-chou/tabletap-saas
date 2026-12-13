@@ -69,12 +69,35 @@ const KitchenPage = () => {
   );
   const [pageError, setPageError] = useState("");
   const [advancing, setAdvancing] = useState<string | null>(null);
-  // Payment method + status recorded when an order is advanced to
+  // Payment method + status recorded per order when it is advanced to
   // "Completed". The kitchen staff picks the method (Cash / UPI / Card /
   // Online) and marks the order paid — this is the manual recording of
-  // externally-received payments the spec calls for.
-  const [paymentMethod, setPaymentMethod] = useState("");
-  const [paymentStatus, setPaymentStatus] = useState("");
+  // externally-received payments the spec calls for. State is keyed by
+  // order id so selecting on one Served card never affects another card,
+  // and completing one order clears only its own selection.
+  const [paymentByOrder, setPaymentByOrder] = useState<
+    Record<string, { paymentMethod: string; paymentStatus: string }>
+  >({});
+  const setPaymentForOrder = useCallback(
+    (
+      orderId: string,
+      patch: Partial<{ paymentMethod: string; paymentStatus: string }>,
+    ) => {
+      setPaymentByOrder((prev) => {
+        const existing = prev[orderId] ?? { paymentMethod: "", paymentStatus: "" };
+        return { ...prev, [orderId]: { ...existing, ...patch } };
+      });
+    },
+    [],
+  );
+  const clearPaymentForOrder = useCallback((orderId: string) => {
+    setPaymentByOrder((prev) => {
+      if (!(orderId in prev)) return prev;
+      const next = { ...prev };
+      delete next[orderId];
+      return next;
+    });
+  }, []);
 
   // Latest requested page per column + a mirror of column state for socket
   // handlers (registered once), and per-column request sequences so a slow
@@ -120,6 +143,24 @@ const KitchenPage = () => {
           loading: false,
         },
       }));
+      // Prune stale payment selections: an order fetched in a non-Served
+      // column no longer shows payment inputs, so its entry must not linger
+      // (e.g. it was completed/cancelled from another client). Entries for
+      // orders still in Served are untouched.
+      if (status !== "Served") {
+        const fetchedIds = data.orders.map((o) => o.id);
+        setPaymentByOrder((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const fetchedId of fetchedIds) {
+            if (fetchedId in next) {
+              delete next[fetchedId];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
     } catch (err) {
       if (fetchSeqRef.current[status] !== seq) return;
       setColumns((prev) => ({ ...prev, [status]: { ...prev[status], loading: false } }));
@@ -221,9 +262,13 @@ const KitchenPage = () => {
 
     setAdvancing(order.id);
     try {
+      const payment = paymentByOrder[order.id];
       const extra =
         next === "Completed"
-          ? { paymentMethod, paymentStatus: paymentStatus || "Paid" }
+          ? {
+              paymentMethod: payment?.paymentMethod ?? "",
+              paymentStatus: payment?.paymentStatus || "Paid",
+            }
           : undefined;
       await updateOrderStatus(order.id, next, extra);
       // Refetch the source and destination columns at their current pages
@@ -233,11 +278,10 @@ const KitchenPage = () => {
         fetchColumn(current as KitchenStatus, pagesRef.current[current as KitchenStatus]),
         fetchColumn(next as KitchenStatus, pagesRef.current[next as KitchenStatus]),
       ]);
-      // Reset the payment fields after a successful completion so the
-      // next order the kitchen advances starts clean.
+      // Clear only this order's payment selection after a successful
+      // completion; selections on other Served cards are untouched.
       if (next === "Completed") {
-        setPaymentMethod("");
-        setPaymentStatus("");
+        clearPaymentForOrder(order.id);
       }
     } catch (err) {
       setPageError(toOrdersApiError(err).message);
@@ -340,17 +384,41 @@ const KitchenPage = () => {
                       </div>
 
                       <ul className="mt-2 space-y-1">
-                        {(order.items ?? []).map((item) => (
-                          <li
-                            key={item.id}
-                            className="flex items-center justify-between text-sm"
-                          >
-                            <span className="text-slate-700">{item.name}</span>
-                            <span className="font-bold text-slate-900">
-                              x{item.quantity}
-                            </span>
-                          </li>
-                        ))}
+                        {(order.items ?? []).map((item) => {
+                          const cancelled = item.status === "Cancelled";
+                          return (
+                            <li
+                              key={item.id}
+                              className="flex items-center justify-between text-sm"
+                            >
+                              <span
+                                className={
+                                  cancelled
+                                    ? "text-slate-400 line-through"
+                                    : "text-slate-700"
+                                }
+                              >
+                                {item.name}
+                              </span>
+                              <span className="inline-flex items-center gap-1.5">
+                                {cancelled && (
+                                  <span className="rounded-full bg-red-50 px-1.5 py-0.5 text-[10px] font-extrabold text-red-600 ring-1 ring-red-200">
+                                    Cancelled
+                                  </span>
+                                )}
+                                <span
+                                  className={
+                                    cancelled
+                                      ? "font-bold text-slate-400"
+                                      : "font-bold text-slate-900"
+                                  }
+                                >
+                                  x{item.quantity}
+                                </span>
+                              </span>
+                            </li>
+                          );
+                        })}
                       </ul>
 
                       <div className="mt-2 flex items-center justify-between border-t border-orange-100 pt-2">
@@ -371,9 +439,11 @@ const KitchenPage = () => {
                             {order.status === "Served" && (
                               <>
                                 <select
-                                  value={paymentMethod}
+                                  value={paymentByOrder[order.id]?.paymentMethod ?? ""}
                                   onChange={(e) =>
-                                    setPaymentMethod(e.target.value)
+                                    setPaymentForOrder(order.id, {
+                                      paymentMethod: e.target.value,
+                                    })
                                   }
                                   aria-label="Payment method"
                                   className="w-full rounded-lg border border-orange-200 bg-white px-2 py-1 text-xs text-slate-700 outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-200"
@@ -386,9 +456,11 @@ const KitchenPage = () => {
                                   <option value="Other">Other</option>
                                 </select>
                                 <select
-                                  value={paymentStatus}
+                                  value={paymentByOrder[order.id]?.paymentStatus ?? ""}
                                   onChange={(e) =>
-                                    setPaymentStatus(e.target.value)
+                                    setPaymentForOrder(order.id, {
+                                      paymentStatus: e.target.value,
+                                    })
                                   }
                                   aria-label="Payment status"
                                   className="w-full rounded-lg border border-orange-200 bg-white px-2 py-1 text-xs text-slate-700 outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-200"

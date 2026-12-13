@@ -134,7 +134,7 @@ export class OrderRepositoryImpl implements OrderRepository {
   ): Promise<Order[]> {
     return prisma.order.findMany({
       where: this.buildWhere(restaurantId, options),
-      include: { items: true },
+      include: { items: true, table: { select: { id: true, number: true } } },
       orderBy: { placedAt: "desc" },
       take: options?.limit,
     });
@@ -150,7 +150,7 @@ export class OrderRepositoryImpl implements OrderRepository {
     const total = await prisma.order.count({ where });
     const orders = await prisma.order.findMany({
       where,
-      include: { items: true },
+      include: { items: true, table: { select: { id: true, number: true } } },
       orderBy: { placedAt: "desc" },
       skip: (page - 1) * pageSize,
       take: pageSize,
