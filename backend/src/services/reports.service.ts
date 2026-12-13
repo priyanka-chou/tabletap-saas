@@ -153,34 +153,24 @@ export async function getReports(
   }
   monthly.sort((a, b) => a.month.localeCompare(b.month));
 
-  // Top 5 items by quantity in the range.
-  const topItemRows = await prisma.orderItem.groupBy({
-    by: ["name"],
-    where: {
-      order: {
-        restaurantId,
-        status: { not: "Cancelled" },
-        placedAt: { gte: from, lte: to },
-      },
-    },
-    _sum: { quantity: true, price: true },
-    orderBy: { _sum: { quantity: "desc" } },
-    take: 5,
-  });
-
-  // ── Full item-wise sales (all items, not just top 5) ───────────────
-  const itemRows = await prisma.orderItem.groupBy({
-    by: ["name"],
-    where: {
-      order: {
-        restaurantId,
-        status: { not: "Cancelled" },
-        placedAt: { gte: from, lte: to },
-      },
-    },
-    _sum: { quantity: true, price: true },
-    orderBy: { _sum: { quantity: "desc" } },
-  });
+  // ── Item-wise sales (top 5 + full list) ────────────────────────────
+  // Aggregated in memory from the already-fetched in-range orders so each
+  // line's revenue is price × quantity. (A Prisma groupBy _sum of price
+  // multiplied by _sum of quantity overstates revenue whenever the same
+  // item appears on more than one order line.)
+  const itemAgg = new Map<string, { quantity: number; revenue: number }>();
+  for (const o of ordersInRange) {
+    for (const item of o.items) {
+      const entry = itemAgg.get(item.name) ?? { quantity: 0, revenue: 0 };
+      entry.quantity += item.quantity;
+      entry.revenue += item.price * item.quantity;
+      itemAgg.set(item.name, entry);
+    }
+  }
+  const itemRows = [...itemAgg.entries()]
+    .map(([name, v]) => ({ name, quantity: v.quantity, revenue: v.revenue }))
+    .sort((a, b) => b.quantity - a.quantity);
+  const topItemRows = itemRows.slice(0, 5);
 
   // Per-table usage: count orders per table in the range
   // (non-cancelled, consistent with the summary counts above).
@@ -235,13 +225,13 @@ export async function getReports(
     sales: { daily, weekly, monthly },
     topItems: topItemRows.map((row) => ({
       name: row.name,
-      quantity: row._sum.quantity ?? 0,
-      revenue: (row._sum.price ?? 0) * (row._sum.quantity ?? 0),
+      quantity: row.quantity,
+      revenue: row.revenue,
     })),
     items: itemRows.map((row) => ({
       name: row.name,
-      quantity: row._sum.quantity ?? 0,
-      revenue: (row._sum.price ?? 0) * (row._sum.quantity ?? 0),
+      quantity: row.quantity,
+      revenue: row.revenue,
     })),
     tableUsage,
   };

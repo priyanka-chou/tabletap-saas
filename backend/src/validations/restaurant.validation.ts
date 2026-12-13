@@ -197,31 +197,47 @@ export function validateRestaurantSettings(body: unknown): {
   }
   const raw = body as Record<string, unknown>;
 
+  // The API contract nests the settings fields under `settings`
+  // ({ settings: { taxRate, ... }, operatingHours }); a flat body is also
+  // accepted for backward compatibility. Reading the known keys from the
+  // top level only (previous behavior) buried them under passthrough
+  // `settings.settings…` nesting so taxRate was never applied — and this
+  // validator runs twice (route + controller), compounding the wrap.
+  // Unwrapping here makes repeated validation idempotent.
+  let source: Record<string, unknown> = raw;
+  if (raw.settings !== undefined) {
+    if (raw.settings === null || typeof raw.settings !== "object" || Array.isArray(raw.settings)) {
+      throw new ValidationError("settings must be an object");
+    }
+    source = raw.settings as Record<string, unknown>;
+  }
+
   const settings: RestaurantSettingsInput = {};
-  if (raw.currency !== undefined) {
-    if (typeof raw.currency !== "string" || !(CURRENCIES as readonly string[]).includes(raw.currency)) {
+  if (source.currency !== undefined) {
+    if (typeof source.currency !== "string" || !(CURRENCIES as readonly string[]).includes(source.currency)) {
       throw new ValidationError("currency must be one of: " + CURRENCIES.join(", "));
     }
-    settings.currency = raw.currency;
+    settings.currency = source.currency;
   }
-  if (raw.taxRate !== undefined) {
-    settings.taxRate = coerceTaxRate(raw.taxRate, "taxRate", false);
+  if (source.taxRate !== undefined) {
+    settings.taxRate = coerceTaxRate(source.taxRate, "taxRate", false);
   }
-  if (raw.allowPreOrder !== undefined) {
-    settings.allowPreOrder = coerceBoolean(raw.allowPreOrder, "allowPreOrder", false);
+  if (source.allowPreOrder !== undefined) {
+    settings.allowPreOrder = coerceBoolean(source.allowPreOrder, "allowPreOrder", false);
   }
-  if (raw.requireTip !== undefined) {
-    settings.requireTip = coerceBoolean(raw.requireTip, "requireTip", false);
+  if (source.requireTip !== undefined) {
+    settings.requireTip = coerceBoolean(source.requireTip, "requireTip", false);
   }
   // Pass through any other unknown keys so the UI can add fields later
   // without a backend change.
-  for (const [key, value] of Object.entries(raw)) {
+  for (const [key, value] of Object.entries(source)) {
     if (
       key !== "currency" &&
       key !== "taxRate" &&
       key !== "allowPreOrder" &&
       key !== "requireTip" &&
       key !== "operatingHours" &&
+      key !== "settings" &&
       value !== undefined
     ) {
       settings[key] = value;

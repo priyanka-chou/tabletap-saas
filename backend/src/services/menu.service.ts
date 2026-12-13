@@ -1,4 +1,20 @@
+import { unlinkSync } from "fs";
+import path from "path";
 import type { MenuItem } from "../generated/prisma/client.js";
+
+/**
+ * Best-effort removal of a locally uploaded menu image (`/uploads/<file>`).
+ * External URLs and anything else are ignored; the basename is taken so a
+ * stored value can never traverse outside the uploads directory.
+ */
+function unlinkMenuImage(imageUrl: string | null | undefined): void {
+  if (!imageUrl || !imageUrl.startsWith("/uploads/")) return;
+  try {
+    unlinkSync(path.join(process.cwd(), "uploads", path.basename(imageUrl)));
+  } catch {
+    // Already gone or not removable — cleanup must never fail the request.
+  }
+}
 import {
   menuRepository,
   type CreateMenuItemData,
@@ -106,7 +122,14 @@ export async function updateMenuItem(
     throw new AppError("Menu item not found", 404);
   }
 
-  return menuRepository.update(restaurantId, id, data);
+  const updated = await menuRepository.update(restaurantId, id, data);
+
+  // A replaced image leaves the previous upload orphaned — remove it.
+  if (data.imageUrl && data.imageUrl !== item.imageUrl) {
+    unlinkMenuImage(item.imageUrl);
+  }
+
+  return updated;
 }
 
 // ─── Delete ────────────────────────────────────────────────────────────────
@@ -138,6 +161,9 @@ export async function deleteMenuItem(
   }
 
   await menuRepository.delete(restaurantId, id);
+
+  // Remove the uploaded image too, so deletes don't leak files on disk.
+  unlinkMenuImage(item.imageUrl);
 
   return { id, deleted: true };
 }

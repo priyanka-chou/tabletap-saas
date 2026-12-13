@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { unlinkSync } from "fs";
 
 import {
   getMenuItems,
@@ -92,20 +93,41 @@ export const getMenuItemsHandler = asyncHandler(
  *    client supplied.
  * 4. Delegates to the service, which writes the row.
  */
+/**
+ * Remove a just-uploaded file after a failed create/update so a rejected
+ * request never leaves an orphan on disk (multer has already written it
+ * by the time validation runs).
+ */
+function removeUploadedFileOnError(req: Request): void {
+  const uploaded = (req as { file?: { path?: string } }).file;
+  if (uploaded?.path) {
+    try {
+      unlinkSync(uploaded.path);
+    } catch {
+      // Best-effort cleanup — the original error is what matters.
+    }
+  }
+}
+
 export const createMenuItemHandler = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
-    const restaurantId = await getRestaurantIdFromRequest(req);
+    try {
+      const restaurantId = await getRestaurantIdFromRequest(req);
 
-    const data = validateCreateMenuItem(req.body);
+      const data = validateCreateMenuItem(req.body);
 
-    const uploaded = (req as { file?: { filename?: string } }).file;
-    const imageUrl = uploaded?.filename
-      ? `/uploads/${uploaded.filename}`
-      : data.imageUrl;
+      const uploaded = (req as { file?: { filename?: string } }).file;
+      const imageUrl = uploaded?.filename
+        ? `/uploads/${uploaded.filename}`
+        : data.imageUrl;
 
-    const item = await createMenuItem(restaurantId, { ...data, imageUrl });
+      const item = await createMenuItem(restaurantId, { ...data, imageUrl });
 
-    successResponse(res, 201, "Menu item created successfully", item);
+      successResponse(res, 201, "Menu item created successfully", item);
+    } catch (err) {
+      removeUploadedFileOnError(req);
+      throw err;
+    }
   },
 );
 
@@ -130,19 +152,24 @@ export const createMenuItemHandler = asyncHandler(
  */
 export const updateMenuItemHandler = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
-    const restaurantId = await getRestaurantIdFromRequest(req);
-    const id = extractRouteId(req.params.id);
+    try {
+      const restaurantId = await getRestaurantIdFromRequest(req);
+      const id = extractRouteId(req.params.id);
 
-    const data = validateUpdateMenuItem(req.body);
+      const data = validateUpdateMenuItem(req.body);
 
-    const uploaded = (req as { file?: { filename?: string } }).file;
-    if (uploaded?.filename) {
-      data.imageUrl = `/uploads/${uploaded.filename}`;
+      const uploaded = (req as { file?: { filename?: string } }).file;
+      if (uploaded?.filename) {
+        data.imageUrl = `/uploads/${uploaded.filename}`;
+      }
+
+      const item = await updateMenuItem(restaurantId, id, data);
+
+      successResponse(res, 200, "Menu item updated successfully", item);
+    } catch (err) {
+      removeUploadedFileOnError(req);
+      throw err;
     }
-
-    const item = await updateMenuItem(restaurantId, id, data);
-
-    successResponse(res, 200, "Menu item updated successfully", item);
   },
 );
 
@@ -162,12 +189,16 @@ export const toggleMenuItemAvailabilityHandler = asyncHandler(
 
     // The toggle endpoint accepts a JSON `{ available: boolean }` body.
     // Multipart (multer) would stringify it to "true"/"false", so coerce
-    // both shapes before validating.
+    // both shapes before validating. Reject any other string instead of
+    // silently treating it as false.
     const rawAvailable = req.body.available;
-    const available =
-      typeof rawAvailable === "string"
-        ? rawAvailable === "true"
-        : rawAvailable;
+    let available: unknown = rawAvailable;
+    if (typeof rawAvailable === "string") {
+      const lower = rawAvailable.trim().toLowerCase();
+      if (lower === "true") available = true;
+      else if (lower === "false") available = false;
+      else available = undefined;
+    }
     if (typeof available !== "boolean") {
       throw new AppError("available must be a boolean", 400);
     }
