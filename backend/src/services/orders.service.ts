@@ -248,8 +248,13 @@ export async function createOrder(
  *
  * Side effects:
  * - When the order reaches a terminal state (Completed or Cancelled), the
- *   linked table (if any) is released to "Available".
+ *   linked table (if any) is released to "Available", atomically with the
+ *   status update (a failed update never releases the table).
  * - When the status is "Completed", completedAt is set.
+ * - Requesting the status the order is already in is an idempotent no-op:
+ *   the current order is returned unchanged (no completedAt rewrite, no
+ *   table re-release, no notification, no event). Concurrent duplicate
+ *   advances serialize on the order row and collapse the same way.
  *
  * @throws AppError (404) when the order does not exist or belongs to a
  *   different restaurant.
@@ -265,7 +270,15 @@ export async function updateOrderStatus(
     throw new AppError("Order not found", 404);
   }
 
-  assertValidTransition(order.status as OrderStatus, input.status);
+  // Idempotent replay (fast path): the order is already at the requested
+  // status, so a repeated PATCH (retry after a lost response, double-click
+  // from a second kitchen client) returns the current order with NO side
+  // effects — no completedAt change, no table re-release, no notification,
+  // no event. The authoritative check repeats inside the transaction below
+  // for requests that race the winner.
+  if (order.status === input.status) {
+    return order;
+  }
 
   const isTerminal =
     input.status === "Completed" || input.status === "Cancelled";
@@ -276,16 +289,50 @@ export async function updateOrderStatus(
   if (input.status === "Completed") {
     data.completedAt = new Date();
   }
-  if (isTerminal && order.tableId) {
-    // Release the table back to Available when the order is settled.
-    await tableRepository.update(
-      restaurantId,
-      order.tableId,
-      { status: "Available" },
-    );
-  }
 
-  const updated = await orderRepository.update(restaurantId, id, data);
+  // Serialize concurrent advances on the order row (same pattern as customer
+  // item-cancellation in public.service): re-read, validate, update, and the
+  // terminal table release happen atomically in one transaction, so a failed
+  // update can never release the table and a losing duplicate observes the
+  // winner's status and becomes a no-op instead of double-applying.
+  const { updated, changed } = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${id} FOR UPDATE`;
+
+    const fresh = await tx.order.findFirst({
+      where: { id, restaurantId },
+      include: { items: true, table: { select: { id: true, number: true } } },
+    });
+    if (!fresh) {
+      throw new AppError("Order not found", 404);
+    }
+    if (fresh.status === input.status) {
+      return { updated: fresh, changed: false };
+    }
+
+    assertValidTransition(fresh.status as OrderStatus, input.status);
+
+    const saved = await tx.order.update({ where: { id }, data });
+    if (isTerminal && fresh.tableId) {
+      // Release the table back to Available when the order is settled —
+      // inside the same transaction, after the update has succeeded.
+      await tx.table.updateMany({
+        where: { id: fresh.tableId, restaurantId },
+        data: { status: "Available" },
+      });
+    }
+    const full = await tx.order.findFirstOrThrow({
+      where: { id: saved.id },
+      include: { items: true, table: { select: { id: true, number: true } } },
+    });
+    return { updated: full, changed: true };
+  });
+
+  if (!changed) {
+    // Lost the race to an identical concurrent advance: the winner already
+    // persisted the change and produced the side effects. Replay exactly
+    // that outcome without duplicating them.
+    return updated;
+  }
 
   // Notify the restaurant's screens of the status change — only after the
   // update has been persisted. An invalid transition throws in
@@ -300,7 +347,7 @@ export async function updateOrderStatus(
   try {
     // Table number comes from the persisted order → table relation (never from
     // the client). A table-less order falls back to the plain message.
-    const tableNumber = order.table?.number ?? null;
+    const tableNumber = updated.table?.number ?? null;
     await createNotification({
       restaurantId,
       orderId: updated.id,
