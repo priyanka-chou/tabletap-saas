@@ -1,5 +1,5 @@
 // 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bell,
   CheckCheck,
@@ -91,6 +91,13 @@ const Header = ({
   const [isLoadingNotifications, setIsLoadingNotifications] = useState(false);
   const [isMarkingAll, setIsMarkingAll] = useState(false);
   const [notificationsError, setNotificationsError] = useState(false);
+  // Synchronous mirror of `notifications` for dedupe checks inside the
+  // socket handler (state updaters may run after the next event arrives).
+  const notificationsRef = useRef<AppNotification[]>([]);
+
+  useEffect(() => {
+    notificationsRef.current = notifications;
+  }, [notifications]);
 
   // Load notifications when the restaurant user is available.
   useEffect(() => {
@@ -140,13 +147,15 @@ const Header = ({
     const socket = getSocket();
 
     const handleNewNotification = (notification: AppNotification) => {
-      setNotifications((previous) => {
-        if (previous.some((item) => item.id === notification.id)) {
-          return previous;
-        }
-
-        return [notification, ...previous].slice(0, 20);
-      });
+      // Dedupe on the ref mirror (not the state updater) so the unread
+      // badge increments only when the notification is actually inserted —
+      // a duplicate delivery must move neither the list nor the badge.
+      if (notificationsRef.current.some((item) => item.id === notification.id)) {
+        return;
+      }
+      const next = [notification, ...notificationsRef.current].slice(0, 20);
+      notificationsRef.current = next;
+      setNotifications(next);
 
       if (!notification.isRead) {
         setUnreadCount((previous) => previous + 1);
