@@ -265,6 +265,10 @@ export async function changeSubscription(
   return view;
 }
 
+// Catalog keys accepted for plan activation/requests. Validated before any
+// Prisma enum lookup so unknown keys surface as 400, not 500.
+const VALID_PLAN_KEYS = ["FREE_TRIAL", "BASIC", "PRO"];
+
 /**
  * Record a plan-change request for the authenticated owner's restaurant.
  *
@@ -274,9 +278,11 @@ export async function changeSubscription(
  *
  * A restaurant may have at most one PENDING request at a time.
  *
- * @throws AppError (404) if the owner has no restaurant or the plan is unknown.
+ * @throws AppError (404) if the owner has no restaurant.
+ * @throws AppError (400) if the planKey is not in the catalog.
  * @throws AppError (409) if a PENDING request already exists for this restaurant.
  */
+
 export async function requestPlanChange(
   userId: string,
   input: { planKey: string; paymentReference?: string | null },
@@ -286,28 +292,46 @@ export async function requestPlanChange(
     throw new AppError("Restaurant not found", 404);
   }
 
-  const plan = await restaurantRepository.findPlanByKey(
-    input.planKey as PlanKey,
-  );
-  if (!plan) {
+  // Validate against the catalog before Prisma sees the value: PlanKey is a
+  // DB enum, so an unknown key (e.g. "GOLD") makes Prisma throw a
+  // PrismaClientValidationError (500) instead of a clean client error.
+  // Mirrors admin.service.assignRestaurantPlan.
+  if (!VALID_PLAN_KEYS.includes(input.planKey)) {
     throw new AppError("Unknown plan", 400);
   }
 
-  const existing = await restaurantRepository.findPendingPlanChangeRequestByRestaurantId(
-    restaurant.id,
-  );
-  if (existing) {
-    throw new AppError(
-      "A plan change request is already pending for your restaurant. Wait for the operator to review it.",
-      409,
-    );
-  }
+  // Serialize the pending-check + create on the restaurant row: two
+  // concurrent requests must not both pass the check and create duplicate
+  // PENDING rows (the one-PENDING-per-restaurant invariant).
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM restaurants WHERE id = ${restaurant.id} FOR UPDATE`;
 
-  return restaurantRepository.createPlanChangeRequest({
-    restaurantId: restaurant.id,
-    planId: plan.id,
-    paymentReference: input.paymentReference ?? null,
-    status: "PENDING",
+    const existing = await tx.planChangeRequest.findFirst({
+      where: { restaurantId: restaurant.id, status: "PENDING" },
+    });
+    if (existing) {
+      throw new AppError(
+        "A plan change request is already pending for your restaurant. Wait for the operator to review it.",
+        409,
+      );
+    }
+
+    const plan = await tx.plan.findUnique({
+      where: { key: input.planKey as PlanKey },
+    });
+    if (!plan) {
+      throw new AppError("Unknown plan", 400);
+    }
+
+    return tx.planChangeRequest.create({
+      data: {
+        restaurantId: restaurant.id,
+        planId: plan.id,
+        paymentReference: input.paymentReference ?? null,
+        status: "PENDING",
+      },
+      include: { plan: true, restaurant: true },
+    });
   });
 }
 
