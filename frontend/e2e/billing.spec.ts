@@ -26,17 +26,21 @@ test.describe("Billing page", () => {
     await page.goto("/restaurant/billing");
 
     // Wait for the subscription data to load from the backend.
-    await expect(page.getByText(/current plan/i)).toBeVisible();
+    // "Current Plan: FREE" badge and the disabled "Current Plan" button both
+    // match /current plan/i — target the first (the badge) to avoid a
+    // strict-mode violation. (Page renders correctly; this was a locator bug.)
+    await expect(page.getByText(/current plan/i).first()).toBeVisible();
 
-    // The current plan name should appear (FREE / BASIC / PRO).
-    await expect(page.getByText(/FREE|BASIC|PRO/)).toBeVisible();
+    // The current plan name should appear (FREE / BASIC / PRO). Every plan
+    // card heading matches too, so use .first() (strict-mode safe).
+    await expect(page.getByText(/FREE|BASIC|PRO/).first()).toBeVisible();
 
-    // The price should be shown in INR format.
-    await expect(page.locator(/₹/)).toBeVisible();
+    // The price should be shown in INR format (every plan card shows ₹).
+    await expect(page.getByText(/₹/).first()).toBeVisible();
 
     // Status label should be one of the known states.
     await expect(
-      page.getByText(/trialing|active|expired|cancelled/i),
+      page.getByText(/trialing|active|expired|cancelled/i).first(),
     ).toBeVisible();
 
     // Start date should be displayed.
