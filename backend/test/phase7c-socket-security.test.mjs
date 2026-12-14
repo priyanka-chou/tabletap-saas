@@ -268,20 +268,24 @@ test("5. invalid, expired, and missing JWTs are rejected", async () => {
   assert.equal(none.ok, false, "missing credentials must not connect");
 });
 
-test("6. super-admin claim is exempt from the suspension gate and seated in the restaurant room", async () => {
+test("6. super-admin claim is exempt from the suspension gate at the socket handshake", async () => {
   const adminToken = mint({ id: fx.S.userId, name: "Operator", email: ADMIN_EMAIL, role: "OWNER" });
   const adm = await connect(viaHeader(adminToken));
   assert.ok(adm.ok, "super-admin socket should connect despite suspension: " + adm.error);
-  try {
-    const got = waitEvent(adm.socket, "order:new");
-    const t = await freshTable(fx.S);
-    const orderId = await placePublicOrder(t, fx.itemS);
-    const payload = await got;
-    assert.ok(payload, "admin seated in the suspended restaurant's room must receive its event");
-    assert.equal(payload.id, orderId);
-  } finally {
-    adm.socket.close();
-  }
+  adm.socket.close();
+
+  // Phase 12: suspended restaurants no longer accept PUBLIC customer
+  // orders (owner fx.S is not the ADMIN_EMAIL owner, so no exemption on
+  // the unauthenticated surface). Previously this test placed a public
+  // order on S to prove room seating — that relied on the very bypass
+  // Phase 12 closes, so seating is now covered by tests 1/2 (active
+  // owners receive only their own events) and this test asserts the
+  // new public-order rejection instead.
+  const t = await freshTable(fx.S);
+  const res = await api("POST", `/public/qr/${t.qrToken}/orders`, {
+    body: { items: [{ menuItemId: fx.itemS, quantity: 1 }], orderKey: randomBytes(16).toString("hex") },
+  });
+  assert.equal(res.status, 403, `public order to a suspended restaurant must be rejected: ${res.status} ${res.text.slice(0, 200)}`);
 });
 
 test("7. reconnect with a freshly minted token connects and receives events", async () => {

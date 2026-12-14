@@ -52,6 +52,66 @@ export interface PublicMenuResponse {
   items: PublicMenuItem[];
 }
 
+/**
+ * Customer-facing availability gate for a restaurant.
+ *
+ * Mirrors the authenticated gates in `middlewares/authenticate.ts` (and the
+ * Socket.IO handshake in `socket.ts`) on the public, unauthenticated
+ * surface: a suspended restaurant, or one whose subscription is EXPIRED /
+ * CANCELLED / past its `endsAt`, must not be browsable by customers and
+ * must not accept public orders. Without this check a suspended/expired
+ * restaurant remained fully orderable by anyone holding (or guessing) a
+ * table QR token, even though its owner was locked out of every panel.
+ *
+ * Rules, deliberately identical to `authenticate`:
+ *  - `status !== "Active"` → blocked.
+ *  - Subscription row present and (EXPIRED | CANCELLED | endsAt < now) →
+ *    blocked. TRIALING/ACTIVE within their window are allowed, and a
+ *    restaurant with no subscription row at all is allowed (same as the
+ *    authenticated path, which only blocks when a subscription exists).
+ *  - The configured super admin's own restaurant (`ADMIN_EMAIL` owner) is
+ *    exempt, exactly as in `authenticate`/`socket.ts`, so the operator is
+ *    never locked out of their own restaurant by this gate.
+ *
+ * The error is a single generic 403 for both cases: unauthenticated
+ * callers cannot distinguish "suspended" from "expired", and neither
+ * state is leaked beyond "not currently accepting orders".
+ */
+async function assertRestaurantAcceptingPublic(
+  restaurant: Restaurant,
+): Promise<void> {
+  const unavailable = (): AppError =>
+    new AppError("This restaurant is not currently accepting orders.", 403);
+
+  const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  if (adminEmail) {
+    const owner = await prisma.user.findUnique({
+      where: { id: restaurant.ownerId },
+      select: { email: true },
+    });
+    if (owner?.email?.trim().toLowerCase() === adminEmail) {
+      return;
+    }
+  }
+
+  if (restaurant.status !== "Active") {
+    throw unavailable();
+  }
+
+  const sub = await prisma.subscription.findUnique({
+    where: { restaurantId: restaurant.id },
+  });
+  if (sub) {
+    const isExpired =
+      sub.status === "EXPIRED" ||
+      sub.status === "CANCELLED" ||
+      (sub.endsAt !== null && sub.endsAt.getTime() < Date.now());
+    if (isExpired) {
+      throw unavailable();
+    }
+  }
+}
+
 export async function getPublicMenuBySlug(
   slug: string,
 ): Promise<PublicMenuResponse> {
@@ -94,6 +154,11 @@ export async function getPublicMenuByQrToken(
 async function buildPublicMenuResponse(
   restaurant: Restaurant,
 ): Promise<PublicMenuResponse> {
+  // Suspended/expired restaurants are not customer-visible (see
+  // assertRestaurantAcceptingPublic). Applies to both the slug and QR
+  // menu lookups, which both funnel through this builder.
+  await assertRestaurantAcceptingPublic(restaurant);
+
   const items = await prisma.menuItem.findMany({
     where: { restaurantId: restaurant.id, available: true },
     orderBy: { category: "asc" },
@@ -278,6 +343,13 @@ export async function createPublicOrder(
   if (!table.enabled) {
     throw new AppError("This table is not accepting new orders", 400);
   }
+
+  // Suspended restaurants and expired/cancelled subscriptions must not
+  // accept customer orders — enforced server-side here, on the only
+  // resolution path (QR token → table → restaurant), so it cannot be
+  // bypassed by editing the request in the browser. See
+  // assertRestaurantAcceptingPublic for the exact rules.
+  await assertRestaurantAcceptingPublic(restaurant);
 
   // Verify the menu items belong to this restaurant AND are currently
   // available. We fetch only available items so a disabled item is rejected

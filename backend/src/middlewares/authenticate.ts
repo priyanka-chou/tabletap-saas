@@ -68,7 +68,9 @@ export async function authenticate(
 
   let decoded: string | jwt.JwtPayload;
   try {
-    decoded = jwt.verify(token, secret);
+    // Pin HS256 — the only algorithm generateToken issues — so tokens
+    // presenting any other alg (including "none") are rejected.
+    decoded = jwt.verify(token, secret, { algorithms: ["HS256"] });
   } catch (err) {
     if (err instanceof jwt.TokenExpiredError) {
       throw new AppError("Token has expired", 401);

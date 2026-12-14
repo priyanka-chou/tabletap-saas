@@ -66,6 +66,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (long random string)}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1d}
       CORS_ORIGIN: ${CORS_ORIGIN:-}
+      # One reverse-proxy hop (nginx in this stack) in front of the backend.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
       BREVO_API_KEY: ${BREVO_API_KEY:-}
       BREVO_FROM_EMAIL: ${BREVO_FROM_EMAIL:-}
       BREVO_FROM_NAME: ${BREVO_FROM_NAME:-TableTap}
@@ -87,7 +89,11 @@ services:
         # match the nginx proxy below so the browser talks to nginx and
         # nginx forwards to the backend container.
         VITE_API_URL: /api
-        VITE_SOCKET_URL: http://localhost:3001
+        # Empty: the client derives the socket origin from the page origin
+        # (nginx proxies /socket.io/ to the backend). NEVER hardcode
+        # http://localhost:3001 here — browsers in production would try to
+        # connect to the visitor's own machine.
+        VITE_SOCKET_URL: ""
     restart: unless-stopped
     depends_on:
       - backend

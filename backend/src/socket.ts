@@ -3,6 +3,7 @@ import type http from "node:http";
 import jwt from "jsonwebtoken";
 
 import { restaurantRepository } from "./repositories/restaurant.repository.js";
+import { corsOrigin } from "./config/cors.js";
 
 /**
  * Socket.IO layer for TableTap.
@@ -90,7 +91,10 @@ export function verifySocketToken(
 
   let decoded: string | jwt.JwtPayload;
   try {
-    decoded = jwt.verify(token, secret);
+    // Pin the algorithm: TableTap only ever issues HS256 tokens, so any
+    // token presenting another alg (including "none") is rejected here
+    // rather than negotiating down.
+    decoded = jwt.verify(token, secret, { algorithms: ["HS256"] });
   } catch {
     // Expired, bad signature, or malformed → not authenticated.
     return null;
@@ -138,13 +142,10 @@ let io: Server | null = null;
  * @returns the configured Socket.IO `Server`.
  */
 export function initSocketIO(httpServer: http.Server): Server {
-  const corsOrigin = (process.env.CORS_ORIGIN ?? "")
-    .split(",")
-    .filter(Boolean);
-  const corsOptions =
-    corsOrigin.length > 0
-      ? { origin: corsOrigin, credentials: true }
-      : { credentials: true };
+  // Same fail-closed allowlist as the Express app (config/cors.ts). The
+  // previous fallback allowed any origin with credentials when
+  // CORS_ORIGIN was unset.
+  const corsOptions = { origin: corsOrigin, credentials: true };
 
   // Connection-state recovery stays OFF: a recovered session would restore
   // the PREVIOUS socket's room membership instead of seating from the new

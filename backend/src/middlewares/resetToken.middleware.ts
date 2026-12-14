@@ -42,7 +42,8 @@ export function resetTokenMiddleware(
 
   let decoded: string | jwt.JwtPayload;
   try {
-    decoded = jwt.verify(resetToken, secret);
+    // Pin HS256 — reset tokens are minted by generateToken (HS256 only).
+    decoded = jwt.verify(resetToken, secret, { algorithms: ["HS256"] });
   } catch (err) {
     if (err instanceof jwt.TokenExpiredError) {
       throw new AppError("Reset token has expired", 401);

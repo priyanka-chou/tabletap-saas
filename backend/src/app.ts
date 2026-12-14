@@ -17,12 +17,48 @@ import publicRouter from "./routes/public.routes.js";
 import adminRouter from "./routes/admin.routes.js";
 import notificationsRouter from "./routes/notifications.routes.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
+import { corsOrigin } from "./config/cors.js";
 
 const app = express();
 
+// Do not advertise the framework/version in responses.
+app.disable("x-powered-by");
+
+// Trust-proxy is opt-in via the TRUST_PROXY env var (hop count like "1",
+// or a comma-separated proxy IP list). Behind the deployment's nginx /
+// reverse proxy this makes express-rate-limit key on the real client IP
+// from X-Forwarded-For instead of the shared proxy address. Unset means
+// Express's safe default (trust no proxy), so direct clients cannot spoof
+// their IP with a forged X-Forwarded-For header.
+const trustProxy = process.env.TRUST_PROXY?.trim();
+if (trustProxy) {
+  const hops = Number(trustProxy);
+  app.set("trust proxy", Number.isInteger(hops) ? hops : trustProxy);
+}
+
+// Minimal security headers (no new dependency). These cover the API JSON
+// surface and the statically served /uploads images: content sniffing and
+// clickjacking/framing are disabled, referrers are not leaked, and HSTS is
+// only emitted in production (where TLS termination is expected).
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader(
+      "Strict-Transport-Security",
+      "max-age=31536000; includeSubDomains",
+    );
+  }
+  next();
+});
+
+// Fail-closed CORS allowlist (see config/cors.ts). The previous
+// `CORS_ORIGIN?.split(",") ?? true` reflected ANY origin with credentials
+// when the variable was unset.
 app.use(
   cors({
-    origin: process.env.CORS_ORIGIN?.split(",") ?? true,
+    origin: corsOrigin,
     credentials: true,
   }),
 );

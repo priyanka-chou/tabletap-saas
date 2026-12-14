@@ -29,6 +29,14 @@ function socketUrl(): string {
 
   const apiBase = (import.meta.env.VITE_API_URL as string | undefined)?.trim()
     ?? "http://localhost:3001/api";
+  // Relative API base (the production Docker/nginx deployment bakes
+  // VITE_API_URL=/api): the socket engine is proxied at the same origin's
+  // root, so use the page origin instead of a bogus "/api" socket URL.
+  if (apiBase.startsWith("/")) {
+    return typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "/";
+  }
   try {
     const url = new URL(apiBase);
     // Strip a trailing /api (or /api/...) path — the socket engine lives at
