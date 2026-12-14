@@ -75,8 +75,21 @@ export async function getOrdersPage(
   restaurantId: string,
   options: GetOrdersPageOptions = {},
 ): Promise<GetOrdersPageResult> {
-  const page = options.page ?? 1;
-  const pageSize = options.pageSize ?? 20;
+  // Defence-in-depth normalization (the controller already rejects
+  // invalid values with 400): non-finite/negative inputs from any other
+  // caller fall back to safe defaults instead of producing negative
+  // skips, division-by-zero totals, or unbounded page sizes.
+  const page =
+    options.page !== undefined &&
+    Number.isFinite(options.page) &&
+    Math.floor(options.page) >= 1
+      ? Math.floor(options.page)
+      : 1;
+  const rawPageSize =
+    options.pageSize !== undefined && Number.isFinite(options.pageSize)
+      ? Math.floor(options.pageSize)
+      : 20;
+  const pageSize = Math.min(Math.max(rawPageSize, 1), 100);
   return orderRepository.findPageByRestaurantId(restaurantId, {
     status: options.status,
     page,
@@ -136,11 +149,28 @@ export async function createOrder(
   }
 
   // Resolve tax rate: explicit input wins, else the restaurant's setting.
-  const settingsTaxRate =
+  // Both are range-checked here as defence in depth (the validator already
+  // bounds a client-supplied rate to 0..1, and settings are validated on
+  // write; a malformed stored value must never produce absurd tax).
+  const rawSettingsTaxRate =
     restaurant.settings && typeof restaurant.settings === "object"
-      ? (restaurant.settings as { taxRate?: number }).taxRate
+      ? (restaurant.settings as { taxRate?: unknown }).taxRate
       : undefined;
-  const taxRate = input.taxRate ?? settingsTaxRate ?? 0;
+  const settingsTaxRate =
+    typeof rawSettingsTaxRate === "number" &&
+    Number.isFinite(rawSettingsTaxRate) &&
+    rawSettingsTaxRate >= 0 &&
+    rawSettingsTaxRate <= 1
+      ? rawSettingsTaxRate
+      : undefined;
+  const clientTaxRate =
+    input.taxRate !== undefined &&
+    Number.isFinite(input.taxRate) &&
+    input.taxRate >= 0 &&
+    input.taxRate <= 1
+      ? input.taxRate
+      : undefined;
+  const taxRate = clientTaxRate ?? settingsTaxRate ?? 0;
   const discount = input.discount ?? 0;
 
   // Verify the table belongs to this restaurant (if provided).
@@ -156,13 +186,57 @@ export async function createOrder(
     tableId = table.id;
   }
 
-  // Compute totals.
-  const subtotal = input.items.reduce(
+  // Authoritative pricing: lines carrying a menuItemId are priced (and
+  // named) from the database — a client-submitted price for a catalog
+  // item can never manipulate the totals, and an id belonging to another
+  // restaurant (or nothing at all) is rejected. Lines WITHOUT a
+  // menuItemId are owner-entered manual items and keep their submitted
+  // name/price (there is no catalog row to price them from).
+  const requestedIds = Array.from(
+    new Set(
+      input.items
+        .map((item) => item.menuItemId)
+        .filter((id): id is string => typeof id === "string" && id !== ""),
+    ),
+  );
+  const menuItemById = new Map<string, { name: string; price: number }>();
+  if (requestedIds.length > 0) {
+    const rows = await prisma.menuItem.findMany({
+      where: { id: { in: requestedIds }, restaurantId },
+      select: { id: true, name: true, price: true },
+    });
+    for (const row of rows) {
+      menuItemById.set(row.id, { name: row.name, price: row.price });
+    }
+  }
+  const resolvedItems: CreateOrderItem[] = input.items.map((item) => {
+    if (!item.menuItemId) {
+      return { name: item.name, quantity: item.quantity, price: item.price };
+    }
+    const catalog = menuItemById.get(item.menuItemId);
+    if (!catalog) {
+      throw new AppError(`Menu item ${item.menuItemId} not found`, 404);
+    }
+    return {
+      menuItemId: item.menuItemId,
+      name: catalog.name,
+      quantity: item.quantity,
+      price: catalog.price,
+    };
+  });
+
+  // Compute totals from the resolved (DB-authoritative) lines. Prices and
+  // quantities are integers and the tax is rounded once, so totals are
+  // exact integer rupees with no floating-point drift.
+  const subtotal = resolvedItems.reduce(
     (sum, item) => sum + item.price * item.quantity,
     0,
   );
+  if (discount > subtotal) {
+    throw new AppError("Discount cannot exceed the order subtotal", 400);
+  }
   const tax = Math.round(subtotal * taxRate);
-  const total = Math.max(0, subtotal + tax - discount);
+  const total = subtotal + tax - discount;
 
   // The human-readable number is allocated by the repository inside the
   // creation transaction under a per-restaurant advisory lock.
@@ -175,15 +249,13 @@ export async function createOrder(
     total,
     paymentMethod: input.paymentMethod,
     notes: input.notes,
-    items: input.items as CreateOrderItem[],
+    items: resolvedItems,
     orderKey: input.orderKey,
   };
 
-  // Persist the order + items atomically (the repository wraps this in a
-  // transaction). If the table was supplied, mark it Occupied afterwards;
-  // the order row already exists at this point, so a failure here leaves a
-  // valid order in the DB with a table that is not flipped — the table
-  // state is the more "recoverable" side.
+  // Persist order + items + table Occupied-flip atomically (the
+  // repository wraps all three in one transaction, so a failed create can
+  // never leave a table flipped without its order, or vice versa).
   //
   // Idempotency: when the supplied orderKey collides with an in-flight
   // insert (two identical requests land at the same instant), Prisma
@@ -220,10 +292,6 @@ export async function createOrder(
       }
     }
     throw err;
-  }
-
-  if (tableId) {
-    await tableRepository.update(restaurantId, tableId, { status: "Occupied" });
   }
 
   return order;

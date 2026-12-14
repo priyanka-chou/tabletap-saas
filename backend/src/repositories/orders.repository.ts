@@ -133,7 +133,9 @@ export class OrderRepositoryImpl implements OrderRepository {
     return prisma.order.findMany({
       where: this.buildWhere(restaurantId, options),
       include: { items: true, table: { select: { id: true, number: true } } },
-      orderBy: { placedAt: "desc" },
+      // id tiebreaker: orders sharing a placedAt instant must order
+      // deterministically, or paginated slices can skip/duplicate rows.
+      orderBy: [{ placedAt: "desc" }, { id: "desc" }],
       take: options?.limit,
     });
   }
@@ -149,7 +151,8 @@ export class OrderRepositoryImpl implements OrderRepository {
     const orders = await prisma.order.findMany({
       where,
       include: { items: true, table: { select: { id: true, number: true } } },
-      orderBy: { placedAt: "desc" },
+      // id tiebreaker keeps page boundaries stable when placedAt ties.
+      orderBy: [{ placedAt: "desc" }, { id: "desc" }],
       skip: (page - 1) * pageSize,
       take: pageSize,
     });
@@ -229,6 +232,17 @@ export class OrderRepositoryImpl implements OrderRepository {
             quantity: item.quantity,
             price: item.price,
           })),
+        });
+      }
+
+      // Flip the table to Occupied inside the SAME transaction: order,
+      // items, and table state commit or roll back together, so a failed
+      // create cannot leave the table flipped and a committed order can
+      // never sit on a table still showing Available.
+      if (data.tableId) {
+        await tx.table.updateMany({
+          where: { id: data.tableId, restaurantId },
+          data: { status: "Occupied" },
         });
       }
 

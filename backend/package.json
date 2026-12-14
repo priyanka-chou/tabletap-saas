@@ -21,7 +21,9 @@
     "test:settings-validation": "npm run build && node --test test/settings-validation-unit.test.mjs",
     "test:error-handler": "npm run build && node --test test/error-handler-unit.test.mjs",
     "test:phase12-unit": "npm run build && node --test test/phase12-security-unit.test.mjs",
-    "test:phase12-live": "node --test test/phase12-public-enforcement.test.mjs"
+    "test:phase12-live": "node --test test/phase12-public-enforcement.test.mjs",
+    "test:phase13-unit": "npm run build && node --test test/phase13-validation-unit.test.mjs",
+    "test:phase13-live": "node --test test/phase13-concurrency.test.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

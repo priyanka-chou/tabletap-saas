@@ -54,8 +54,15 @@ test("paginated query is tenant+status scoped, sliced, and newest-first", async 
   assert.deepEqual(captured.findMany.where, { restaurantId: "rest-1", status: "New" });
   assert.equal(captured.findMany.skip, 10, "page 2 / size 10 skips the first slice");
   assert.equal(captured.findMany.take, 10);
-  assert.deepEqual(captured.findMany.orderBy, { placedAt: "desc" }, "existing newest-first sorting preserved");
-  assert.deepEqual(captured.findMany.include, { items: true });
+  // Newest-first with an id tiebreaker so page boundaries stay stable
+  // when two orders share a placedAt instant (Phase 13).
+  assert.deepEqual(captured.findMany.orderBy, [{ placedAt: "desc" }, { id: "desc" }], "newest-first sorting with stable tiebreaker");
+  // The table relation is joined so the kitchen board can render the real
+  // table number (intentional contract, added with the KDS table display).
+  assert.deepEqual(captured.findMany.include, {
+    items: true,
+    table: { select: { id: true, number: true } },
+  });
 
   assert.equal(result.pagination.total, 25);
   assert.equal(result.pagination.totalPages, 3);

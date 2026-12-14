@@ -61,7 +61,8 @@ export class NotificationRepository {
       prisma.notification.findMany({
         where,
         include: orderTableInclude,
-        orderBy: { createdAt: "desc" },
+        // id tiebreaker keeps page boundaries stable when createdAt ties.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip: (options.page - 1) * options.pageSize,
         take: options.pageSize,
       }),

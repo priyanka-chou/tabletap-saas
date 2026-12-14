@@ -187,6 +187,14 @@ export function validateCreateOrder(body: unknown): CreateOrderInput {
     if (quantity === 0) {
       throw new ValidationError(`items[${index}].quantity must be >= 1`);
     }
+    // Same server-side quantity caps as the public customer path: an
+    // unbounded quantity (e.g. 999999) can overflow the integer totals
+    // and produce nonsense orders even from an authenticated client.
+    if (quantity > PUBLIC_ORDER_MAX_QUANTITY_PER_ITEM) {
+      throw new ValidationError(
+        `items[${index}].quantity must be at most ${PUBLIC_ORDER_MAX_QUANTITY_PER_ITEM}`,
+      );
+    }
     const price = coerceNonNegativeInt(item.price, `items[${index}].price`, true);
     const menuItemId =
       typeof item.menuItemId === "string" && item.menuItemId.trim() !== ""
@@ -194,6 +202,13 @@ export function validateCreateOrder(body: unknown): CreateOrderInput {
         : undefined;
     return { menuItemId, name: name.trim(), quantity, price };
   });
+
+  const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
+  if (totalQuantity > PUBLIC_ORDER_MAX_TOTAL_QUANTITY) {
+    throw new ValidationError(
+      `Total order quantity must be at most ${PUBLIC_ORDER_MAX_TOTAL_QUANTITY}`,
+    );
+  }
 
   const taxRate =
     raw.taxRate !== undefined ? coerceNonNegativeNumber(raw.taxRate, "taxRate", false) : undefined;

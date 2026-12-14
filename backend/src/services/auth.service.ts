@@ -149,20 +149,70 @@ export async function registerUser(input: RegisterUserInput): Promise<null> {
 }
 
 /**
- * Throw 429 if the most recent OTP for this email + type was issued less
- * than OTP_RESEND_COOLDOWN_SECONDS ago.
+ * Serialize all OTP operations for one (email, type) pair on a Postgres
+ * advisory lock (same pattern as per-restaurant order numbering).
+ *
+ * Why: OTP issue/verify used to be read-compare-write across separate
+ * queries. Concurrent requests could therefore (a) both pass the resend
+ * cooldown check and each issue a code, (b) both compare against the same
+ * stale `attempts` value so the 5-attempt lockout fired late or never,
+ * and (c) both redeem the same correct code. Taking the advisory lock
+ * inside the transaction makes cooldown-check + purge + create and
+ * verify + attempt-count + consume each atomic per (email, type), while
+ * different emails/types proceed fully in parallel.
  */
-async function assertOtpCooldown(email: string, type: OtpType): Promise<void> {
-  const latest = await authRepository.findOtpByEmailAndType(email, type);
-  if (!latest) return;
-  const secondsAgo = (Date.now() - latest.createdAt.getTime()) / 1000;
-  if (secondsAgo < OTP_RESEND_COOLDOWN_SECONDS) {
-    const wait = Math.ceil(OTP_RESEND_COOLDOWN_SECONDS - secondsAgo);
+async function withOtpLock<T>(
+  email: string,
+  type: OtpType,
+  fn: (tx: PrismaTransactionClient) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"otp:" + email + ":" + type}))`;
+    return fn(tx);
+  });
+}
+
+/**
+ * Issue a fresh OTP for (email, type): enforce the resend cooldown, purge
+ * any previous codes, and persist the new hashed code — atomically under
+ * the per-(email,type) advisory lock, so concurrent resends cannot both
+ * pass the cooldown. Returns the plain code for the caller to deliver
+ * (delivery happens after the transaction commits, as before).
+ *
+ * @throws AppError (429) if the latest code is younger than the cooldown.
+ */
+async function issueOtp(email: string, type: OtpType): Promise<string> {
+  const code = generateOtp();
+  const outcome = await withOtpLock(email, type, async (tx) => {
+    const latest = await tx.otpVerification.findFirst({
+      where: { email, type },
+      orderBy: { createdAt: "desc" },
+    });
+    if (latest) {
+      const secondsAgo = (Date.now() - latest.createdAt.getTime()) / 1000;
+      if (secondsAgo < OTP_RESEND_COOLDOWN_SECONDS) {
+        return { issued: false as const, waitSeconds: Math.ceil(OTP_RESEND_COOLDOWN_SECONDS - secondsAgo) };
+      }
+    }
+    // Purge previous codes for this email + type so only the latest is valid.
+    await tx.otpVerification.deleteMany({ where: { email, type } });
+    await tx.otpVerification.create({
+      data: {
+        email,
+        otpHash: hashOtp(code),
+        type,
+        expiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60_000),
+      },
+    });
+    return { issued: true as const, waitSeconds: 0 };
+  });
+  if (!outcome.issued) {
     throw new AppError(
-      `Please wait ${wait}s before requesting a new OTP.`,
+      `Please wait ${outcome.waitSeconds}s before requesting a new OTP.`,
       429,
     );
   }
+  return code;
 }
 
 // ─── OTP — create (registration resend) ───────────────────────────────────
@@ -171,11 +221,9 @@ async function assertOtpCooldown(email: string, type: OtpType): Promise<void> {
  * Create a REGISTRATION OTP for the given email.
  *
  * Steps:
- * 1. Cooldown check — refuse if the latest code is younger than 30 s.
- * 2. Purge the previous REGISTRATION OTPs for this email so only the latest is valid.
- * 3. Generate a fresh secure 6-digit code and store its SHA-256 hash.
- * 4. Persist it with a 5-minute expiry.
- * 5. Send the plain code to the recipient via the email service.
+ * 1. Atomically (per-email lock): cooldown check, purge previous codes,
+ *    persist the new SHA-256-hashed code with a 5-minute expiry.
+ * 2. Send the plain code to the recipient via the email service.
  *
  * The generated code is never returned to the caller — it is only ever
  * delivered by the email service.
@@ -184,25 +232,9 @@ async function assertOtpCooldown(email: string, type: OtpType): Promise<void> {
  */
 export async function createSignupOtp(email: string): Promise<void> {
   const normalised = email.trim().toLowerCase();
-
-  // 1. Cooldown gate first — cheap, and tells the caller to back off.
-  await assertOtpCooldown(normalised, OtpTypeEnum.REGISTRATION);
-
-  // 2. Purge previous REGISTRATION OTPs for this email so only the latest is valid.
-  await authRepository.deleteOtpsByEmailAndType(normalised, OtpTypeEnum.REGISTRATION);
-
-  // 3. Generate the code + hash it for storage.
-  const code = generateOtp();
-
-  // 4. Persist with a 5-minute expiry.
-  await authRepository.createOtp({
-    email: normalised,
-    otpHash: hashOtp(code),
-    type: OtpTypeEnum.REGISTRATION,
-    expiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60_000),
-  });
-
-  // 5. Notify the recipient. Errors propagate to the caller.
+  const code = await issueOtp(normalised, OtpTypeEnum.REGISTRATION);
+  // Notify the recipient. Errors propagate to the caller (the persisted
+  // code remains, exactly as before this refactor).
   await sendOtpEmail(normalised, code);
 }
 
@@ -231,90 +263,117 @@ export async function createSignupOtp(email: string): Promise<void> {
 export async function verifyOtp(email: string, otp: string): Promise<void> {
   const normalised = email.trim().toLowerCase();
 
-  // 1. Look up the most recent REGISTRATION OTP for this email + type.
-  const stored = await authRepository.findOtpByEmailAndType(
+  // The whole check-consume-promote sequence runs under the per-(email,
+  // type) advisory lock in ONE transaction: concurrent verifications
+  // serialize, so a correct code can be redeemed exactly once (the loser
+  // observes the OTP row already deleted and gets "Invalid OTP"), and
+  // failed attempts are counted against the locked row — the lockout
+  // decision can no longer be made from a stale attempts value. Outcomes
+  // are returned (not thrown) inside the transaction so attempt-count
+  // updates and lockout deletions commit before the caller throws.
+  const outcome = await withOtpLock(
     normalised,
     OtpTypeEnum.REGISTRATION,
+    async (tx) => {
+      // 1. Look up the most recent REGISTRATION OTP for this email + type.
+      const stored = await tx.otpVerification.findFirst({
+        where: { email: normalised, type: OtpTypeEnum.REGISTRATION },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!stored) return { kind: "invalid" as const };
+
+      // 2. Check expiry (an expired row is left in place, as before).
+      if (stored.expiresAt.getTime() < Date.now()) {
+        return { kind: "expired" as const };
+      }
+
+      // 3. Hash the incoming code and compare against the stored digest.
+      if (stored.otpHash !== hashOtp(otp)) {
+        // 4. Record the failed attempt against the locked row; discard
+        //    the code once the limit is reached.
+        const attempts = stored.attempts + 1;
+        if (attempts >= OTP_MAX_ATTEMPTS) {
+          await tx.otpVerification.delete({ where: { id: stored.id } });
+          return { kind: "locked" as const };
+        }
+        await tx.otpVerification.update({
+          where: { id: stored.id },
+          data: { attempts },
+        });
+        return { kind: "invalid" as const };
+      }
+
+      // 5. Match found — load the pending row (404 if it no longer exists).
+      const pending = await tx.pendingUser.findUnique({
+        where: { email: normalised },
+      });
+      if (!pending) return { kind: "no-pending" as const };
+
+      // 6. Promote atomically with consumption: create user + restaurant
+      //    + free-trial subscription, then delete pending + otp rows — all
+      //    in this same locked transaction, so no concurrent request can
+      //    redeem the same code a second time.
+      const trialDays = parseTrialDays();
+      const now = new Date();
+      const endsAt = new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000);
+
+      const user = await tx.user.create({
+        data: {
+          name: pending.name,
+          email: pending.email,
+          password: pending.password,
+          role: "OWNER",
+        },
+      });
+
+      const slug = await buildUniqueSlug(pending.restaurantName, tx);
+      const restaurant = await tx.restaurant.create({
+        data: {
+          ownerId: user.id,
+          name: pending.restaurantName,
+          slug,
+        },
+      });
+
+      const plan = await tx.plan.findFirst({
+        where: { key: PlanKey.FREE_TRIAL },
+      });
+      if (!plan) {
+        // Thrown inside the transaction → rollback; the OTP is not
+        // consumed by a misconfigured server (same as before).
+        throw new AppError(
+          "FREE_TRIAL plan is not configured — seed the database before onboarding restaurants.",
+          500,
+        );
+      }
+      await tx.subscription.create({
+        data: {
+          restaurantId: restaurant.id,
+          planId: plan.id,
+          status: "TRIALING",
+          startsAt: now,
+          endsAt,
+        },
+      });
+
+      await tx.pendingUser.delete({ where: { id: pending.id } });
+      await tx.otpVerification.delete({ where: { id: stored.id } });
+      return { kind: "ok" as const };
+    },
   );
 
-  if (!stored) {
-    throw new AppError("Invalid OTP", 400);
-  }
-
-  // 2. Check expiry.
-  if (stored.expiresAt.getTime() < Date.now()) {
-    throw new AppError("OTP Expired", 400);
-  }
-
-  // 3. Hash the incoming code and compare against the stored digest.
-  if (stored.otpHash !== hashOtp(otp)) {
-    // 4. Record the failed attempt; discard the code after the 5th failure.
-    await authRepository.incrementOtpAttempts(stored.id);
-    const attempts = stored.attempts + 1;
-    if (attempts >= OTP_MAX_ATTEMPTS) {
-      await authRepository.deleteOtp(stored.id);
+  switch (outcome.kind) {
+    case "ok":
+      return;
+    case "expired":
+      throw new AppError("OTP Expired", 400);
+    case "locked":
       throw new AppError("Too many attempts, request a new OTP", 429);
-    }
-    throw new AppError("Invalid OTP", 400);
+    case "no-pending":
+      throw new AppError("Pending user not found", 404);
+    default:
+      throw new AppError("Invalid OTP", 400);
   }
-
-  // 5. Match found — load the pending row (404 if it no longer exists).
-  const pending = await authRepository.findPendingUserByEmail(normalised);
-  if (!pending) {
-    throw new AppError("Pending user not found", 404);
-  }
-
-  // 6. Promote inside a transaction: create user + restaurant + free-trial
-  //    subscription, then delete the pending + otp rows.
-  const trialDays = parseTrialDays();
-  const now = new Date();
-  const endsAt = new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000);
-
-  await prisma.$transaction(async (tx) => {
-    // 6a. Create the real user.
-    const user = await tx.user.create({
-      data: {
-        name: pending.name,
-        email: pending.email,
-        password: pending.password,
-        role: "OWNER",
-      },
-    });
-
-    // 6b. Create the user's restaurant with a unique slug.
-    const slug = await buildUniqueSlug(pending.restaurantName, tx);
-    const restaurant = await tx.restaurant.create({
-      data: {
-        ownerId: user.id,
-        name: pending.restaurantName,
-        slug,
-      },
-    });
-
-    // 6c. Create the free-trial subscription.
-    const plan = await tx.plan.findFirst({
-      where: { key: PlanKey.FREE_TRIAL },
-    });
-    if (!plan) {
-      throw new AppError(
-        "FREE_TRIAL plan is not configured — seed the database before onboarding restaurants.",
-        500,
-      );
-    }
-    await tx.subscription.create({
-      data: {
-        restaurantId: restaurant.id,
-        planId: plan.id,
-        status: "TRIALING",
-        startsAt: now,
-        endsAt,
-      },
-    });
-
-    // 6d. Clean up the staging + otp rows.
-    await tx.pendingUser.delete({ where: { id: pending.id } });
-    await tx.otpVerification.delete({ where: { id: stored.id } });
-  });
 }
 
 /**
@@ -490,22 +549,12 @@ export async function forgotPassword(input: ForgotPasswordPayload): Promise<void
     return;
   }
 
-  // 2. Cooldown gate.
-  await assertOtpCooldown(email, OtpTypeEnum.RESET_PASSWORD);
+  // 2. Atomically (per-email lock): cooldown gate, purge previous
+  //    RESET_PASSWORD OTPs, persist the new hashed code (5-min expiry).
+  //    Concurrent forgot-password requests cannot both pass the cooldown.
+  const code = await issueOtp(email, OtpTypeEnum.RESET_PASSWORD);
 
-  // 3. Purge any previous RESET_PASSWORD OTPs for this email.
-  await authRepository.deleteOtpsByEmailAndType(email, OtpTypeEnum.RESET_PASSWORD);
-
-  // 4. Generate the code + persist its hash with a 5-minute expiry.
-  const code = generateOtp();
-  await authRepository.createOtp({
-    email,
-    otpHash: hashOtp(code),
-    type: OtpTypeEnum.RESET_PASSWORD,
-    expiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60_000),
-  });
-
-  // 5. Notify the recipient. Errors propagate to the caller.
+  // 3. Notify the recipient. Errors propagate to the caller.
   await sendPasswordResetOtpEmail(email, code);
 }
 
@@ -528,47 +577,74 @@ export async function verifyResetOtp(
   const { otp } = input;
   const email = input.email.trim().toLowerCase();
 
-  // 1. Look up the most recent RESET_PASSWORD OTP for this email.
-  const stored = await authRepository.findOtpByEmailAndType(
+  // Same locked-transaction pattern as verifyOtp: concurrent submissions
+  // serialize on the per-(email,type) advisory lock, so attempts are
+  // counted against the locked row (lockout cannot be bypassed with a
+  // burst) and a correct code is consumed exactly once — the loser of a
+  // concurrent pair observes the OTP already deleted and gets
+  // "Invalid OTP" instead of a second reset token.
+  const outcome = await withOtpLock(
     email,
     OtpTypeEnum.RESET_PASSWORD,
+    async (tx) => {
+      // 1. Look up the most recent RESET_PASSWORD OTP for this email.
+      const stored = await tx.otpVerification.findFirst({
+        where: { email, type: OtpTypeEnum.RESET_PASSWORD },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!stored) return { kind: "invalid" as const, userId: null, userEmail: null };
+
+      // 2. Check expiry.
+      if (stored.expiresAt.getTime() < Date.now()) {
+        return { kind: "expired" as const, userId: null, userEmail: null };
+      }
+
+      // 3. Hash the incoming code and compare against the stored digest.
+      if (stored.otpHash !== hashOtp(otp)) {
+        const attempts = stored.attempts + 1;
+        if (attempts >= OTP_MAX_ATTEMPTS) {
+          await tx.otpVerification.delete({ where: { id: stored.id } });
+          return { kind: "locked" as const, userId: null, userEmail: null };
+        }
+        await tx.otpVerification.update({
+          where: { id: stored.id },
+          data: { attempts },
+        });
+        return { kind: "invalid" as const, userId: null, userEmail: null };
+      }
+
+      // 4. Confirm the user still exists (the OTP can outlive a deleted
+      //    account). The OTP is only consumed when the user exists.
+      const user = await tx.user.findUnique({ where: { email } });
+      if (!user) {
+        return { kind: "no-user" as const, userId: null, userEmail: null };
+      }
+
+      // 5. Invalidate the used OTP inside the same locked transaction.
+      await tx.otpVerification.delete({ where: { id: stored.id } });
+      return { kind: "ok" as const, userId: user.id, userEmail: user.email };
+    },
   );
 
-  if (!stored) {
-    throw new AppError("Invalid OTP", 400);
-  }
-
-  // 2. Check expiry.
-  if (stored.expiresAt.getTime() < Date.now()) {
-    throw new AppError("OTP Expired", 400);
-  }
-
-  // 3. Hash the incoming code and compare against the stored digest.
-  if (stored.otpHash !== hashOtp(otp)) {
-    await authRepository.incrementOtpAttempts(stored.id);
-    const attempts = stored.attempts + 1;
-    if (attempts >= OTP_MAX_ATTEMPTS) {
-      await authRepository.deleteOtp(stored.id);
+  switch (outcome.kind) {
+    case "expired":
+      throw new AppError("OTP Expired", 400);
+    case "locked":
       throw new AppError("Too many attempts, request a new OTP", 429);
-    }
-    throw new AppError("Invalid OTP", 400);
+    case "no-user":
+      throw new AppError("User not found", 404);
+    case "invalid":
+      throw new AppError("Invalid OTP", 400);
+    case "ok":
+      break;
   }
-
-  // 4. Confirm the user still exists (the OTP can outlive a deleted account).
-  const user = await authRepository.findUserByEmail(email);
-  if (!user) {
-    throw new AppError("User not found", 404);
-  }
-
-  // 5. Invalidate the used OTP.
-  await authRepository.deleteOtp(stored.id);
 
   // 6. Mint a short-lived reset JWT. The `purpose` claim prevents a
   //    normal login token from being used as a reset token.
   const resetToken = generateToken(
     {
-      id: user.id,
-      email: user.email,
+      id: outcome.userId,
+      email: outcome.userEmail,
       purpose: "password-reset",
     },
     "10m",

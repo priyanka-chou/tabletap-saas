@@ -347,34 +347,26 @@ export async function assignRestaurantPlan(
   const { status, endsAt } = resolvePlanForActivation(planKey);
   const now = new Date();
 
-  const existing = await prisma.subscription.findUnique({
+  // Atomic upsert on the unique restaurantId: concurrent assignments
+  // serialize in the database instead of racing read-then-create into a
+  // unique-constraint violation (or a lost update).
+  const subscription = await prisma.subscription.upsert({
     where: { restaurantId },
+    create: {
+      restaurantId,
+      planId: plan.id,
+      status,
+      startsAt: now,
+      endsAt,
+    },
+    update: {
+      planId: plan.id,
+      status,
+      startsAt: now,
+      endsAt,
+    },
+    include: { plan: true },
   });
-
-  let subscription: Subscription & { plan: Plan };
-  if (existing) {
-    subscription = await prisma.subscription.update({
-      where: { id: existing.id },
-      data: {
-        planId: plan.id,
-        status,
-        startsAt: now,
-        endsAt,
-      },
-      include: { plan: true },
-    });
-  } else {
-    subscription = await prisma.subscription.create({
-      data: {
-        restaurantId,
-        planId: plan.id,
-        status,
-        startsAt: now,
-        endsAt,
-      },
-      include: { plan: true },
-    });
-  }
 
   return { subscription };
 }
@@ -408,41 +400,82 @@ export async function approvePlanChangeRequest(
   request: PlanChangeRequest & { plan: Plan; restaurant: Restaurant };
   subscription: Subscription & { plan: Plan };
 }> {
-  const request = await restaurantRepository.findPlanChangeRequestById(
-    requestId,
-  );
-  if (!request) {
+  // Single transaction with an atomic conditional claim: the request is
+  // flipped PENDING → APPROVED with `updateMany({ status: "PENDING" })`
+  // and the subscription upsert happens in the SAME transaction. Exactly
+  // one concurrent caller can win the claim (count === 1); everyone else
+  // observes count === 0 and gets the already-processed 400, and a
+  // concurrent reject can never leave a REJECTED request whose
+  // subscription was nevertheless activated (the old check-then-update-
+  // then-assign sequence allowed exactly that split outcome).
+  const outcome = await prisma.$transaction(async (tx) => {
+    const request = await tx.planChangeRequest.findUnique({
+      where: { id: requestId },
+      include: { plan: true },
+    });
+    if (!request) return { kind: "not-found" as const };
+
+    const claim = await tx.planChangeRequest.updateMany({
+      where: { id: requestId, status: "PENDING" },
+      data: {
+        status: "APPROVED",
+        reviewedBy: opts.reviewedBy,
+        reviewedAt: new Date(),
+        adminNote: opts.adminNote ?? null,
+      },
+    });
+    if (claim.count !== 1) {
+      const fresh = await tx.planChangeRequest.findUnique({
+        where: { id: requestId },
+        select: { status: true },
+      });
+      return {
+        kind: "already-processed" as const,
+        status: fresh?.status ?? request.status,
+      };
+    }
+
+    const { status, endsAt } = resolvePlanForActivation(request.plan.key);
+    const now = new Date();
+    const subscription = await tx.subscription.upsert({
+      where: { restaurantId: request.restaurantId },
+      create: {
+        restaurantId: request.restaurantId,
+        planId: request.planId,
+        status,
+        startsAt: now,
+        endsAt,
+      },
+      update: {
+        planId: request.planId,
+        status,
+        startsAt: now,
+        endsAt,
+      },
+      include: { plan: true },
+    });
+
+    const reviewedRequest = await tx.planChangeRequest.findUniqueOrThrow({
+      where: { id: requestId },
+      include: { plan: true, restaurant: true },
+    });
+    return {
+      kind: "ok" as const,
+      request: reviewedRequest,
+      subscription,
+    };
+  });
+
+  if (outcome.kind === "not-found") {
     throw new AppError("Plan change request not found", 404);
   }
-  if (request.status !== "PENDING") {
+  if (outcome.kind === "already-processed") {
     throw new AppError(
-      `Plan change request is already ${request.status.toLowerCase()}.`,
+      `Plan change request is already ${outcome.status.toLowerCase()}.`,
       400,
     );
   }
-
-  const reviewedAt = new Date();
-
-  const reviewedRequest = await restaurantRepository.updatePlanChangeRequest(
-    requestId,
-    {
-      status: "APPROVED",
-      reviewedBy: opts.reviewedBy,
-      reviewedAt,
-      adminNote: opts.adminNote ?? null,
-    },
-  );
-
-  const { subscription } = await assignRestaurantPlan(
-    request.restaurantId,
-    request.plan.key,
-    { reviewedBy: opts.reviewedBy, adminNote: opts.adminNote ?? null },
-  );
-
-  return {
-    request: reviewedRequest,
-    subscription,
-  };
+  return { request: outcome.request, subscription: outcome.subscription };
 }
 
 /**
@@ -455,26 +488,62 @@ export async function rejectPlanChangeRequest(
   requestId: string,
   opts: { reviewedBy: string; adminNote: string },
 ): Promise<PlanChangeRequest & { plan: Plan; restaurant: Restaurant }> {
-  const request = await restaurantRepository.findPlanChangeRequestById(
-    requestId,
-  );
-  if (!request) {
+  // Atomic conditional claim (same pattern as approve): only the caller
+  // whose PENDING → REJECTED updateMany actually flips the row wins;
+  // concurrent approve/reject races resolve to exactly one terminal
+  // state, decided inside the transaction. Error precedence is preserved
+  // (404 → already-processed → missing note) by checking in that order.
+  const outcome = await prisma.$transaction(async (tx) => {
+    const request = await tx.planChangeRequest.findUnique({
+      where: { id: requestId },
+      select: { status: true },
+    });
+    if (!request) return { kind: "not-found" as const };
+    if (request.status !== "PENDING") {
+      return { kind: "already-processed" as const, status: request.status };
+    }
+    if (!opts.adminNote || opts.adminNote.trim() === "") {
+      return { kind: "note-required" as const };
+    }
+
+    const claim = await tx.planChangeRequest.updateMany({
+      where: { id: requestId, status: "PENDING" },
+      data: {
+        status: "REJECTED",
+        reviewedBy: opts.reviewedBy,
+        reviewedAt: new Date(),
+        adminNote: opts.adminNote.trim(),
+      },
+    });
+    if (claim.count !== 1) {
+      const fresh = await tx.planChangeRequest.findUnique({
+        where: { id: requestId },
+        select: { status: true },
+      });
+      return {
+        kind: "already-processed" as const,
+        status: fresh?.status ?? request.status,
+      };
+    }
+
+    const reviewedRequest = await tx.planChangeRequest.findUniqueOrThrow({
+      where: { id: requestId },
+      include: { plan: true, restaurant: true },
+    });
+    return { kind: "ok" as const, request: reviewedRequest };
+  });
+
+  if (outcome.kind === "not-found") {
     throw new AppError("Plan change request not found", 404);
   }
-  if (request.status !== "PENDING") {
+  if (outcome.kind === "already-processed") {
     throw new AppError(
-      `Plan change request is already ${request.status.toLowerCase()}.`,
+      `Plan change request is already ${outcome.status.toLowerCase()}.`,
       400,
     );
   }
-  if (!opts.adminNote || opts.adminNote.trim() === "") {
+  if (outcome.kind === "note-required") {
     throw new AppError("A rejection reason is required", 400);
   }
-
-  return restaurantRepository.updatePlanChangeRequest(requestId, {
-    status: "REJECTED",
-    reviewedBy: opts.reviewedBy,
-    reviewedAt: new Date(),
-    adminNote: opts.adminNote.trim(),
-  });
+  return outcome.request;
 }
