@@ -30,3 +30,12 @@ tatus
 
 # TypeScript build info (Vite / tsc -b)
 *.tsbuildinfo
+
+# Local-only artifacts that must never be committed (audit notes, Playwright
+# results, and database dumps). These were kept accidentally once — the
+# anchored patterns below keep them out of history for good.
+/security-review.txt
+/frontend/security-review.txt
+/frontend/test-results/
+/tabletap_backup.dump
+/tabletap_backup_pre_admin_cleanup_20261211014727.dump
