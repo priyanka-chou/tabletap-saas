@@ -28,6 +28,11 @@ import {
   type PaginatedOrders,
 } from "../services/ordersApi";
 import { getTables, type Table } from "../services/tablesApi";
+import {
+  canTransitionOrder,
+  getPrincipalHints,
+  roleAllows,
+} from "../utils/roles";
 import { getMenuItems, type MenuItem } from "../services/menuApi";
 import { getSocket } from "../services/socket";
 import OrderReceipt from "../components/Restaurant/OrderReceipt";
@@ -389,20 +394,22 @@ const OrdersPage = () => {
             Track and manage all restaurant orders
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setShowNewOrder(true);
-            setNewItems([]);
-            setSelectedTable("");
-            setOrderError("");
-            orderKeyRef.current = null;
-          }}
-          className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600"
-        >
-          <Plus className="h-4 w-4" />
-          New Order
-        </button>
+        {roleAllows(getPrincipalHints(), ["OWNER", "MANAGER", "WAITER", "CASHIER"]) && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowNewOrder(true);
+              setNewItems([]);
+              setSelectedTable("");
+              setOrderError("");
+              orderKeyRef.current = null;
+            }}
+            className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600"
+          >
+            <Plus className="h-4 w-4" />
+            New Order
+          </button>
+        )}
       </div>
 
       {pageError && (
@@ -596,7 +603,12 @@ const OrdersPage = () => {
                     {order.status}
                   </span>
 
-                  {CANCELLABLE_STATUSES.includes(order.status) ? (
+                  {CANCELLABLE_STATUSES.includes(order.status) &&
+                  canTransitionOrder(
+                    getPrincipalHints(),
+                    order.status,
+                    "Cancelled",
+                  ) ? (
                     isCancelling(order.id) ? (
                       <Loader2 className="h-3 w-3 animate-spin text-red-600" />
                     ) : (

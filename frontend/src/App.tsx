@@ -17,6 +17,7 @@ import ReportsPage from "./pages/ReportsPage";
 import BillingPage from "./pages/BillingPage";
 import SettingsPage from "./pages/SettingsPage";
 import ProfilePage from "./pages/ProfilePage";
+import StaffPage from "./pages/StaffPage";
 import CustomerMenu from "./pages/CustomerMenu";
 import CustomerOrderTracking from "./pages/CustomerOrderTracking";
 import AdminDashboard from "./pages/AdminDashboard";
@@ -51,13 +52,63 @@ const App = () => (
       >
         <Route path="/restaurant/dashboard" element={<Dashboard />} />
         <Route path="/restaurant/menu" element={<MenuPage />} />
-        <Route path="/restaurant/tables" element={<TablesPage />} />
+        <Route
+          path="/restaurant/tables"
+          element={
+            <ProtectedRoute roles={["OWNER", "MANAGER", "WAITER", "CASHIER"]}>
+              <TablesPage />
+            </ProtectedRoute>
+          }
+        />
         <Route path="/restaurant/orders" element={<OrdersPage />} />
-        <Route path="/restaurant/kitchen" element={<KitchenPage />} />
-        <Route path="/restaurant/reports" element={<ReportsPage />} />
-        <Route path="/restaurant/billing" element={<BillingPage />} />
-        <Route path="/restaurant/settings" element={<SettingsPage />} />
-        <Route path="/restaurant/profile" element={<ProfilePage />} />
+        <Route
+          path="/restaurant/kitchen"
+          element={
+            <ProtectedRoute roles={["OWNER", "MANAGER", "KITCHEN"]}>
+              <KitchenPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/restaurant/reports"
+          element={
+            <ProtectedRoute roles={["OWNER", "MANAGER"]}>
+              <ReportsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/restaurant/billing"
+          element={
+            <ProtectedRoute roles={["OWNER", "MANAGER"]}>
+              <BillingPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/restaurant/settings"
+          element={
+            <ProtectedRoute roles={["OWNER"]}>
+              <SettingsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/restaurant/staff"
+          element={
+            <ProtectedRoute roles={["OWNER"]}>
+              <StaffPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/restaurant/profile"
+          element={
+            <ProtectedRoute roles={["OWNER"]}>
+              <ProfilePage />
+            </ProtectedRoute>
+          }
+        />
       </Route>
 
       <Route path="/customer/menu" element={<CustomerMenu />} />

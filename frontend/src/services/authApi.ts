@@ -11,6 +11,21 @@ export interface AuthUser {
   role: string;
   isVerified: boolean;
   createdAt: string;
+  /** Phase 17: principal kind from /auth/me ("owner" for legacy owners). */
+  kind?: "owner" | "staff";
+  /** Canonical staff role key (Phase 17), present for staff principals. */
+  staffRole?: "MANAGER" | "WAITER" | "KITCHEN" | "CASHIER";
+  restaurantId?: string;
+}
+
+/** Safe staff descriptor returned by POST /auth/staff/login (Phase 17). */
+export interface StaffPrincipal {
+  id: string;
+  name: string;
+  email: string;
+  kind: "staff";
+  staffRole: "MANAGER" | "WAITER" | "KITCHEN" | "CASHIER";
+  restaurantId: string;
 }
 
 /**
@@ -147,6 +162,27 @@ export const login = async (
   const { token, user } = response.data.data;
   storeToken(token);
   return user;
+};
+
+/**
+ * POST /auth/staff/login  (Phase 17)
+ *
+ * Slug-scoped staff login on the SAME shared Axios client/session flow
+ * as owner login — the returned staff JWT is stored identically; only
+ * the backend principal behind it differs.
+ */
+export const staffLogin = async (
+  restaurantSlug: string,
+  email: string,
+  password: string,
+): Promise<StaffPrincipal> => {
+  const response = await api.post<
+    SuccessEnvelope<{ token: string; staff: StaffPrincipal }>
+  >("/auth/staff/login", { restaurantSlug, email, password });
+
+  const { token, staff } = response.data.data;
+  storeToken(token);
+  return staff;
 };
 
 // ── Get current user ─────────────────────────────────────────────────────

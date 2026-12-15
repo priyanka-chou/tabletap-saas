@@ -10,6 +10,7 @@ import {
   Settings,
   ShoppingBag,
   Table2,
+  Users,
   UtensilsCrossed,
   User,
   X,
@@ -17,23 +18,29 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { logout } from "../../services/authApi";
+import { getPrincipalHints, roleAllows, type RoleKey } from "../../utils/roles";
 
 type NavItem = {
   label: string;
   icon: LucideIcon;
   to: string;
+  /** Staff roles that may see this item (Phase 17 UX; backend enforces). */
+  roles?: RoleKey[];
 };
 
+// Phase 17: nav visibility mirrors the backend permission matrix.
+// Owners (and principals not yet loaded) see everything.
 const navItems: NavItem[] = [
   { label: "Dashboard", icon: LayoutDashboard, to: "/restaurant/dashboard" },
   { label: "Menu", icon: UtensilsCrossed, to: "/restaurant/menu" },
-  { label: "Tables", icon: Table2, to: "/restaurant/tables" },
+  { label: "Tables", icon: Table2, to: "/restaurant/tables", roles: ["OWNER", "MANAGER", "WAITER", "CASHIER"] },
   { label: "Orders", icon: ShoppingBag, to: "/restaurant/orders" },
-  { label: "Kitchen", icon: CookingPot, to: "/restaurant/kitchen" },
-  { label: "Reports", icon: BarChart3, to: "/restaurant/reports" },
-  { label: "Billing", icon: ReceiptText, to: "/restaurant/billing" },
-  { label: "Settings", icon: Settings, to: "/restaurant/settings" },
-  { label: "Profile", icon: User, to: "/restaurant/profile" },
+  { label: "Kitchen", icon: CookingPot, to: "/restaurant/kitchen", roles: ["OWNER", "MANAGER", "KITCHEN"] },
+  { label: "Reports", icon: BarChart3, to: "/restaurant/reports", roles: ["OWNER", "MANAGER"] },
+  { label: "Billing", icon: ReceiptText, to: "/restaurant/billing", roles: ["OWNER", "MANAGER"] },
+  { label: "Settings", icon: Settings, to: "/restaurant/settings", roles: ["OWNER"] },
+  { label: "Staff", icon: Users, to: "/restaurant/staff", roles: ["OWNER"] },
+  { label: "Profile", icon: User, to: "/restaurant/profile", roles: ["OWNER"] },
 ];
 
 type SidebarContentProps = {
@@ -131,7 +138,9 @@ function SidebarContent({
         )}
 
         <div className="space-y-1">
-          {navItems.map(({ label, icon: Icon, to }) => (
+          {navItems
+            .filter((item) => roleAllows(getPrincipalHints(), item.roles ?? ["OWNER", "MANAGER", "WAITER", "KITCHEN", "CASHIER"]))
+            .map(({ label, icon: Icon, to }) => (
             <NavLink
               key={label}
               to={to}

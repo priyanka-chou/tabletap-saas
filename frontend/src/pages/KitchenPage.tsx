@@ -13,6 +13,7 @@ import {
   type OrderStatus,
 } from "../services/ordersApi";
 import { getSocket } from "../services/socket";
+import { canTransitionOrder, getPrincipalHints } from "../utils/roles";
 
 // ── Types ────────────────────────────────────────────────────────────────
 
@@ -61,6 +62,9 @@ const formatTime = (iso: string): string => {
 // ── Page ──────────────────────────────────────────────────────────────────
 
 const KitchenPage = () => {
+  // Phase 17: role hints gate the advance buttons (UX only — the backend
+  // re-checks every transition authoritatively).
+  const hints = getPrincipalHints();
   const [columns, setColumns] = useState<Record<KitchenStatus, ColumnState>>(() =>
     Object.fromEntries(COLUMNS.map((c) => [c.status, emptyColumn()])) as Record<
       KitchenStatus,
@@ -271,6 +275,11 @@ const KitchenPage = () => {
     else if (current === "Served") next = "Completed";
     else return; // terminal or unknown
 
+    if (!canTransitionOrder(hints, current, next)) {
+      setPageError("You do not have permission to perform this status transition");
+      return;
+    }
+
     setAdvancing(order.id);
     try {
       const payment = paymentByOrder[order.id];
@@ -440,7 +449,12 @@ const KitchenPage = () => {
 
                         {advancing === order.id ? (
                           <Loader2 className="h-4 w-4 animate-spin text-orange-500" />
-                        ) : order.status !== "Completed" ? (
+                        ) : order.status !== "Completed" &&
+                          canTransitionOrder(
+                            hints,
+                            order.status,
+                            nextLabelFor(order.status),
+                          ) ? (
                           <div className="w-full space-y-1.5">
                             {/* Payment-recording inputs — only relevant when
                                 the order is about to be advanced to
