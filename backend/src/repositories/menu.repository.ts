@@ -35,6 +35,7 @@ export interface MenuItemRepository {
   create(
     restaurantId: string,
     data: CreateMenuItemData,
+    tx?: Prisma.TransactionClient,
   ): Promise<MenuItem>;
   update(
     restaurantId: string,
@@ -72,8 +73,9 @@ export class MenuItemRepositoryImpl implements MenuItemRepository {
   async create(
     restaurantId: string,
     data: CreateMenuItemData,
+    tx?: Prisma.TransactionClient,
   ): Promise<MenuItem> {
-    return prisma.menuItem.create({
+    return (tx ?? prisma).menuItem.create({
       data: {
         ...data,
         restaurantId,

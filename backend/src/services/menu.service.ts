@@ -21,6 +21,10 @@ import {
   type UpdateMenuItemData,
 } from "../repositories/menu.repository.js";
 import { AppError } from "../error/AppError.js";
+import {
+  assertWithinPlanLimit,
+  withPlanLimitLock,
+} from "./planLimits.service.js";
 
 /**
  * Menu item service — business rules for CRUD on menu items.
@@ -80,7 +84,16 @@ export async function createMenuItem(
   restaurantId: string,
   data: CreateMenuItemData,
 ): Promise<MenuItem> {
-  return menuRepository.create(restaurantId, data);
+  // Plan-limit gate (Phase 15): count-check + insert inside the shared
+  // per-restaurant advisory-lock transaction (same lock key as table
+  // creation), so concurrent creates cannot jointly exceed the plan's
+  // maxMenuItems. At-limit throws 403 PLAN_LIMIT_REACHED; null limits
+  // are unlimited. On rejection the controller unlinks any uploaded
+  // image, so no orphan file remains.
+  return withPlanLimitLock(restaurantId, async (tx) => {
+    await assertWithinPlanLimit(tx, restaurantId, "menuItems");
+    return menuRepository.create(restaurantId, data, tx);
+  });
 }
 
 // ─── Update ────────────────────────────────────────────────────────────────

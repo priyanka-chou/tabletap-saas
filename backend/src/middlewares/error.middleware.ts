@@ -47,6 +47,7 @@ export function errorHandler(
     res.status(err.status).json({
       success: false,
       message: err.message,
+      ...(err.code ? { code: err.code } : {}),
     });
     return;
   }

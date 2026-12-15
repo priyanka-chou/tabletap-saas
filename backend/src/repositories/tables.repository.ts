@@ -44,7 +44,11 @@ export interface TableRepository {
    * already-regenerated token.
    */
   findByQrToken(qrToken: string): Promise<(Table & { restaurant: Restaurant }) | null>;
-  create(restaurantId: string, data: CreateTableData): Promise<Table>;
+  create(
+    restaurantId: string,
+    data: CreateTableData,
+    tx?: Prisma.TransactionClient,
+  ): Promise<Table>;
   update(
     restaurantId: string,
     id: string,
@@ -79,8 +83,12 @@ export class TableRepositoryImpl implements TableRepository {
     });
   }
 
-  async create(restaurantId: string, data: CreateTableData): Promise<Table> {
-    return prisma.table.create({
+  async create(
+    restaurantId: string,
+    data: CreateTableData,
+    tx?: Prisma.TransactionClient,
+  ): Promise<Table> {
+    return (tx ?? prisma).table.create({
       data: {
         ...data,
         restaurantId,

@@ -7,6 +7,10 @@ import type {
   UpdateTableInput,
   TableStatus,
 } from "../validations/tables.validation.js";
+import {
+  assertWithinPlanLimit,
+  withPlanLimitLock,
+} from "./planLimits.service.js";
 
 /**
  * Tables service — business rules for the Tables module.
@@ -47,12 +51,23 @@ export async function createTable(
   restaurantId: string,
   data: CreateTableInput,
 ): Promise<Table> {
-  // Every table gets a fresh, unique QR token and is enabled by default so
-  // it is immediately usable for customer ordering.
-  return tableRepository.create(restaurantId, {
-    ...data,
-    enabled: data.enabled ?? true,
-    qrToken: generateQrToken(),
+  // Plan-limit gate (Phase 15): count-check + insert inside the shared
+  // per-restaurant advisory-lock transaction, so concurrent creates
+  // cannot jointly exceed the plan's maxTables. At-limit throws
+  // 403 PLAN_LIMIT_REACHED; null limits are unlimited.
+  return withPlanLimitLock(restaurantId, async (tx) => {
+    await assertWithinPlanLimit(tx, restaurantId, "tables");
+    // Every table gets a fresh, unique QR token and is enabled by default
+    // so it is immediately usable for customer ordering.
+    return tableRepository.create(
+      restaurantId,
+      {
+        ...data,
+        enabled: data.enabled ?? true,
+        qrToken: generateQrToken(),
+      },
+      tx,
+    );
   });
 }
 
