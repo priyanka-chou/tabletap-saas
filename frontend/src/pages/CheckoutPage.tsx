@@ -29,9 +29,14 @@ const planPeriod = (plan: Plan): string => {
 
 const planFeatures = (plan: Plan): string[] => {
   const features: string[] = [];
-  if (plan.maxTables !== null) features.push(`Up to ${plan.maxTables} tables`);
-  if (plan.maxMenuItems !== null)
-    features.push(`Up to ${plan.maxMenuItems} menu items`);
+  features.push(
+    plan.maxTables !== null ? `Up to ${plan.maxTables} tables` : "Unlimited tables",
+  );
+  features.push(
+    plan.maxMenuItems !== null
+      ? `Up to ${plan.maxMenuItems} menu items`
+      : "Unlimited menu items",
+  );
   return features;
 };
 

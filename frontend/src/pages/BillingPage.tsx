@@ -305,24 +305,24 @@ const BillingPage = () => {
                   <li className="text-sm text-slate-700">
                     {currentPlanData.tagline}
                   </li>
-                  {currentPlanData.maxTables !== null && (
-                    <li className="flex items-center gap-2 text-sm text-slate-700">
-                      <Check
-                        className="h-4 w-4 shrink-0 text-orange-500"
-                        strokeWidth={2}
-                      />
-                      Up to {currentPlanData.maxTables} tables
-                    </li>
-                  )}
-                  {currentPlanData.maxMenuItems !== null && (
-                    <li className="flex items-center gap-2 text-sm text-slate-700">
-                      <Check
-                        className="h-4 w-4 shrink-0 text-orange-500"
-                        strokeWidth={2}
-                      />
-                      Up to {currentPlanData.maxMenuItems} menu items
-                    </li>
-                  )}
+                  <li className="flex items-center gap-2 text-sm text-slate-700">
+                    <Check
+                      className="h-4 w-4 shrink-0 text-orange-500"
+                      strokeWidth={2}
+                    />
+                    {currentPlanData.maxTables !== null
+                      ? `Up to ${currentPlanData.maxTables} tables`
+                      : "Unlimited tables"}
+                  </li>
+                  <li className="flex items-center gap-2 text-sm text-slate-700">
+                    <Check
+                      className="h-4 w-4 shrink-0 text-orange-500"
+                      strokeWidth={2}
+                    />
+                    {currentPlanData.maxMenuItems !== null
+                      ? `Up to ${currentPlanData.maxMenuItems} menu items`
+                      : "Unlimited menu items"}
+                  </li>
                 </ul>
               )}
             </div>
@@ -455,24 +455,24 @@ const BillingPage = () => {
                     </p>
 
                     <ul className="mt-4 flex-1 space-y-2">
-                      {plan.maxTables !== null && (
-                        <li className="flex items-center gap-2 text-sm text-slate-700">
-                          <Check
-                            className="h-4 w-4 shrink-0 text-orange-500"
-                            strokeWidth={2}
-                          />
-                          Up to {plan.maxTables} tables
-                        </li>
-                      )}
-                      {plan.maxMenuItems !== null && (
-                        <li className="flex items-center gap-2 text-sm text-slate-700">
-                          <Check
-                            className="h-4 w-4 shrink-0 text-orange-500"
-                            strokeWidth={2}
-                          />
-                          Up to {plan.maxMenuItems} menu items
-                        </li>
-                      )}
+                      <li className="flex items-center gap-2 text-sm text-slate-700">
+                        <Check
+                          className="h-4 w-4 shrink-0 text-orange-500"
+                          strokeWidth={2}
+                        />
+                        {plan.maxTables !== null
+                          ? `Up to ${plan.maxTables} tables`
+                          : "Unlimited tables"}
+                      </li>
+                      <li className="flex items-center gap-2 text-sm text-slate-700">
+                        <Check
+                          className="h-4 w-4 shrink-0 text-orange-500"
+                          strokeWidth={2}
+                        />
+                        {plan.maxMenuItems !== null
+                          ? `Up to ${plan.maxMenuItems} menu items`
+                          : "Unlimited menu items"}
+                      </li>
                     </ul>
 
                     <button

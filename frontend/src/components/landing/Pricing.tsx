@@ -19,7 +19,7 @@ const plans: Plan[] = [
     period: "/ month",
     cta: "Get Started",
     recommended: false,
-    features: ["1 table", "Basic menu", "QR ordering"],
+    features: ["Up to 5 tables", "Up to 20 menu items", "QR ordering"],
   },
   {
     name: "BASIC",
@@ -28,7 +28,7 @@ const plans: Plan[] = [
     period: "/ month",
     cta: "Choose Plan",
     recommended: true,
-    features: ["Up to 10 tables", "Live order updates", "Menu management"],
+    features: ["Up to 10 tables", "Up to 100 menu items", "Live order updates", "Menu management"],
   },
   {
     name: "PRO",
@@ -37,7 +37,7 @@ const plans: Plan[] = [
     period: "/ month",
     cta: "Choose Plan",
     recommended: false,
-    features: ["Unlimited tables", "Sales & analytics", "Priority support"],
+    features: ["Unlimited tables", "Unlimited menu items", "Sales & analytics", "Priority support"],
   },
 ];
 
