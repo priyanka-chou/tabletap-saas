@@ -14,6 +14,7 @@ import {
   forgotPassword,
   verifyResetOtp,
   resetPassword,
+  revokeAllSessions,
   loginCookieOptions,
 } from "../services/auth.service.js";
 import { AppError } from "../error/AppError.js";
@@ -200,14 +201,24 @@ export const resetPasswordHandler = asyncHandler(
 // ─── logout ────────────────────────────────────────────────────────────────
 
 /**
- * POST /auth/logout
+ * POST /auth/logout  (behind `authenticate`)
  *
- * Clears the httpOnly `token` cookie so the next request is unauthenticated.
- * The JWT itself is stateless (no server-side blacklist), but clearing the
- * cookie is what actually ends the browser session.
+ * Revoke-all semantics (Phase 16): bumps the user's tokenVersion so EVERY
+ * previously issued JWT for the account — all devices, plus any copied
+ * Bearer token — fails verification immediately, disconnects the user's
+ * live sockets, and clears the httpOnly cookie. The presented token
+ * itself is thereby consumed. (An already-expired token gets a 401 from
+ * `authenticate` before reaching here; the frontend clears its local
+ * session state in a `finally` regardless, so logout UX is unchanged.)
  */
 export const logout = asyncHandler(
-  async (_req: Request, res: Response, _next: NextFunction): Promise<void> => {
+  async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
+    const userId = req.user?.id;
+    if (!userId) {
+      throw new AppError("Authentication required", 401);
+    }
+    await revokeAllSessions(userId);
+
     const cookieOpts = loginCookieOptions();
     res.clearCookie("token", cookieOpts);
 

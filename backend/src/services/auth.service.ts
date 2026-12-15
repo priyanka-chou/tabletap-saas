@@ -16,6 +16,7 @@ import {
 import { generateOtp } from "../utils/generateOtp.js";
 import { generateToken, getAuthCookieOptions } from "../utils/generateToken.js";
 import { AppError } from "../error/AppError.js";
+import { disconnectUserSockets } from "../socket.js";
 
 /**
  * Minimal structural type for the Prisma client passed to an interactive
@@ -476,13 +477,17 @@ export async function loginUser(input: LoginPayload): Promise<LoginResult> {
     );
   }
 
-  // 3. Sign the JWT — payload carries the claims needed downstream.
+  // 3. Sign the JWT — payload carries the claims needed downstream, plus
+  //    the session-revocation version (`tv`, Phase 16): verification
+  //    compares it with users.tokenVersion, so bumping that column
+  //    (password reset, logout) revokes this token immediately.
   const token = generateToken(
     {
       id: user.id,
       name: user.name,
       email: user.email,
       role: user.role,
+      tv: user.tokenVersion,
     },
     "1d",
   );
@@ -696,9 +701,13 @@ export async function resetPassword(
           throw new AppError("Reset token has already been used", 401);
         }
       }
+      // Password change AND session revocation in the same transaction:
+      // bumping tokenVersion invalidates every previously issued user JWT
+      // (Phase 16), so a reset forced by compromise also kills the
+      // attacker's copied tokens, not just the password.
       await tx.user.update({
         where: { id: user.id },
-        data: { password: passwordHash },
+        data: { password: passwordHash, tokenVersion: { increment: 1 } },
       });
       if (tokenHash) {
         const decoded = jwt.decode(resetToken as string) as jwt.JwtPayload | null;
@@ -716,6 +725,26 @@ export async function resetPassword(
     }
     throw err;
   }
+
+  // Sever any live Socket.IO connections for this user (Phase 16): their
+  // tokens are revoked as of the commit above, and reconnect attempts
+  // will fail the handshake version check.
+  disconnectUserSockets(user.id);
+}
+
+/**
+ * Revoke ALL sessions for a user (logout semantics, Phase 16): bump the
+ * token version so every previously issued JWT — all devices/browsers,
+ * plus any copied Bearer token — fails verification immediately, and
+ * disconnect the user's live sockets. Used by POST /auth/logout, which
+ * now runs behind `authenticate` so the bump is tied to a verified token.
+ */
+export async function revokeAllSessions(userId: string): Promise<void> {
+  await prisma.user.update({
+    where: { id: userId },
+    data: { tokenVersion: { increment: 1 } },
+  });
+  disconnectUserSockets(userId);
 }
 
 /**

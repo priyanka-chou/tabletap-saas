@@ -69,6 +69,11 @@ model User {
   email     String   @unique
   password  String // bcrypt hash — never returned to clients
   role      Role     @default(OWNER)
+  // JWT session-revocation version (Phase 16). Every issued user JWT
+  // carries this value as the `tv` claim; verification compares it with
+  // the current DB value. Incrementing it (password reset, logout)
+  // revokes ALL previously issued tokens for the user immediately.
+  tokenVersion Int   @default(1)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

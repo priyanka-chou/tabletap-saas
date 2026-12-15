@@ -182,7 +182,10 @@ test("3. invalid JWTs -> 401 (tampered signature; correctly-signed unknown user)
   });
   const ghostRes = await api("GET", "/auth/me", { token: ghost });
   assert.equal(ghostRes.status, 401, `unknown user: expected 401, got ${ghostRes.status}: ${ghostRes.json?.message}`);
-  assert.equal(ghostRes.json.message, "User not found");
+  // Phase 16: `authenticate` rejects unknown/deleted users itself with the
+  // generic message (previously the /auth/me handler's "User not found"
+  // leaked through). Same 401 status; generic wording is intentional.
+  assert.equal(ghostRes.json.message, "Invalid authentication token");
 });
 
 // ── Case 4: malformed JWTs ──

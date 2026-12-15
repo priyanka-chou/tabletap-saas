@@ -86,6 +86,8 @@ authRouter.post(
 
 // ─── Logout ──────────────────────────────────────────────────────────────
 
-authRouter.post("/logout", logout);
+// Authenticated (Phase 16): logout revokes all sessions by bumping the
+// caller's tokenVersion, which requires a verified identity first.
+authRouter.post("/logout", authenticate, logout);
 
 export default authRouter;

@@ -3,6 +3,7 @@ import type http from "node:http";
 import jwt from "jsonwebtoken";
 
 import { restaurantRepository } from "./repositories/restaurant.repository.js";
+import { authRepository } from "./repositories/auth.repository.js";
 import { corsOrigin } from "./config/cors.js";
 
 /**
@@ -38,6 +39,12 @@ export interface VerifiedClaims {
   email: string;
   role: unknown;
   name?: string;
+  /**
+   * Session-revocation version claim (`tv`, Phase 16). Absent on tokens
+   * issued before revocation existed — the handshake treats a missing
+   * claim as version 1 (same backward-compatible bridge as REST).
+   */
+  tv?: number;
 }
 
 /**
@@ -116,6 +123,7 @@ export function verifySocketToken(
     email,
     role: claims.role,
     name: typeof claims.name === "string" ? claims.name : undefined,
+    tv: typeof claims.tv === "number" ? claims.tv : undefined,
   };
 }
 
@@ -168,6 +176,19 @@ export function initSocketIO(httpServer: http.Server): Server {
         extractSocketToken(socket.request, socket.handshake.auth?.token),
       );
       if (!claims) {
+        return next(new Error("unauthorized"));
+      }
+      // Session-revocation check (Phase 16), mirroring REST `authenticate`:
+      // the token's `tv` claim must match users.tokenVersion (missing
+      // claim = version 1, the documented backward-compatible bridge),
+      // and the user row must still exist. Logout/password-reset bumps
+      // therefore reject new handshakes immediately.
+      const dbUser = await authRepository.findUserById(claims.id);
+      if (!dbUser) {
+        return next(new Error("unauthorized"));
+      }
+      const claimVersion = claims.tv ?? 1;
+      if (claimVersion !== dbUser.tokenVersion) {
         return next(new Error("unauthorized"));
       }
       // Resolve the restaurant from ownership, server-side.
@@ -249,4 +270,23 @@ export function emitOrderEvent(
 ): void {
   if (!io) return; // Server not initialized yet — nothing to emit to.
   io.to(restaurantRoom(restaurantId)).emit(event, payload);
+}
+
+/**
+ * Immediately disconnect every live socket belonging to a user (Phase 16
+ * session revocation). Called after password reset and on logout, when
+ * the user's tokenVersion has been bumped: without this sweep an
+ * already-established connection would keep receiving events until it
+ * happened to reconnect. Sockets are matched on the server-verified
+ * `socket.data.user.id` attached at handshake — never on client input.
+ * No-op before the server is initialized (e.g. in unit tests).
+ */
+export function disconnectUserSockets(userId: string): void {
+  if (!io) return;
+  for (const socket of io.sockets.sockets.values()) {
+    const user = (socket.data as { user?: { id?: string } }).user;
+    if (user?.id === userId) {
+      socket.disconnect(true);
+    }
+  }
 }

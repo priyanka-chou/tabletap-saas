@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 
 import { AppError } from "../error/AppError.js";
+import { authRepository } from "../repositories/auth.repository.js";
 import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import type { AuthUser } from "../types/auth-user.js";
 import type { Restaurant } from "../generated/prisma/client.js";
@@ -95,6 +96,34 @@ export async function authenticate(
 
   if (typeof id !== "string" || typeof email !== "string") {
     throw new AppError("Malformed token payload", 401);
+  }
+
+  // 3b. Session-revocation check (Phase 16): the token's `tv` claim must
+  // match users.tokenVersion. Password reset and logout bump the version,
+  // which instantly revokes every previously issued token (all devices,
+  // plus any copied Bearer token). A missing/deleted user row is a 401 —
+  // previously such a token passed on signature+claims alone until expiry.
+  //
+  // Backward compat (documented 24h cutoff): tokens issued before this
+  // change carry no `tv` claim and are treated as version 1. That bridge
+  // is inherently time-bounded — those tokens expire within 1 day of
+  // issuance, and they are rejected outright once the user's version has
+  // been bumped past 1.
+  let currentTokenVersion: number;
+  try {
+    const dbUser = await authRepository.findUserById(id);
+    if (!dbUser) {
+      throw new AppError("Invalid authentication token", 401);
+    }
+    currentTokenVersion = dbUser.tokenVersion;
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    console.error("[authenticate] token version check failed:", err);
+    throw new AppError("Authentication failed", 500);
+  }
+  const claimVersion = typeof claims.tv === "number" ? claims.tv : 1;
+  if (claimVersion !== currentTokenVersion) {
+    throw new AppError("Invalid authentication token", 401);
   }
 
   // The configured super admin is identified by ADMIN_EMAIL (case-insensitive,
