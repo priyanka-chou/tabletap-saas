@@ -25,7 +25,9 @@
     "test:phase13-unit": "npm run build && node --test test/phase13-validation-unit.test.mjs",
     "test:phase13-live": "node --test test/phase13-concurrency.test.mjs",
     "test:phase15-unit": "npm run build && node --test test/phase15-planlimits-unit.test.mjs",
-    "test:phase15-live": "node --test test/phase15-limits.test.mjs"
+    "test:phase15-live": "node --test test/phase15-limits.test.mjs",
+    "test:phase17-unit": "npm run build && node --test test/phase17-rbac-unit.test.mjs",
+    "test:phase17-live": "node --test test/phase17-staff-rbac.test.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

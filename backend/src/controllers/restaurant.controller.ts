@@ -1,8 +1,10 @@
 import type { NextFunction, Request, Response } from "express";
 import {
   getMyRestaurant,
+  getRestaurantById,
   updateMyRestaurant,
 } from "../services/restaurant.service.js";
+import { resolveRestaurantId } from "../utils/requestPrincipal.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { successResponse } from "../utils/apiResponse.js";
 import { AppError } from "../error/AppError.js";
@@ -18,7 +20,9 @@ export const getMyRestaurantHandler = asyncHandler(
       throw new AppError("Authentication required", 401);
     }
 
-    const restaurant = await getMyRestaurant(req.user.id);
+    // Phase 17: principal-scoped (owners and staff read their restaurant).
+    const restaurantId = await resolveRestaurantId(req);
+    const restaurant = await getRestaurantById(restaurantId);
 
     successResponse(res, 200, "Restaurant fetched successfully", restaurant);
   },

@@ -6,29 +6,27 @@ import {
   updateStaff,
   toggleStaffStatus,
   deleteStaff,
+  setStaffPassword,
 } from "../services/staff.service.js";
 import {
   validateCreateStaff,
   validateUpdateStaff,
   validateStaffStatus,
+  validateSetStaffPassword,
 } from "../validations/staff.validation.js";
 import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import { AppError } from "../error/AppError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { successResponse } from "../utils/apiResponse.js";
+import { resolveRestaurantId } from "../utils/requestPrincipal.js";
 
 // ─── Shared helper ────────────────────────────────────────────────────────
 
 async function getRestaurantIdFromRequest(req: Request): Promise<string> {
-  const userId = req.user?.id;
-  if (!userId) {
-    throw new AppError("Authentication required", 401);
-  }
-  const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
-  if (!restaurant) {
-    throw new AppError("Restaurant not found", 404);
-  }
-  return restaurant.id;
+  // Phase 17: principal-aware resolution (see utils/requestPrincipal.ts).
+  // Staff routes are owner-only at the route level; this still resolves
+  // correctly for the owner principal.
+  return resolveRestaurantId(req);
 }
 
 function extractRouteId(raw: string | string[]): string {
@@ -80,6 +78,18 @@ export const toggleStaffStatusHandler = asyncHandler(
     const { status } = validateStaffStatus(req.body);
     const member = await toggleStaffStatus(restaurantId, id, status);
     successResponse(res, 200, "Staff status updated", member);
+  },
+);
+
+// ─── POST /api/staff/:id/password (owner-initiated reset, Phase 17) ──────
+
+export const setStaffPasswordHandler = asyncHandler(
+  async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
+    const restaurantId = await getRestaurantIdFromRequest(req);
+    const id = extractRouteId(req.params.id);
+    const { password } = validateSetStaffPassword(req.body);
+    const member = await setStaffPassword(restaurantId, id, password);
+    successResponse(res, 200, "Staff password updated successfully", member);
   },
 );
 

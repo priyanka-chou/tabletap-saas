@@ -12,6 +12,7 @@ import {
   toggleMenuItemAvailabilityHandler,
 } from "../controllers/menu.controller.js";
 import { authenticate } from "../middlewares/authenticate.js";
+import { requireRole } from "../middlewares/requireRole.js";
 import {
   hasValidImageSignature,
   validatedImageExtension,
@@ -107,6 +108,7 @@ router.get("/", authenticate, getMenuItemsHandler);
 router.post(
   "/",
   authenticate,
+  requireRole("OWNER", "MANAGER"),
   upload.single("image"),
   verifyUploadedImageSignature,
   createMenuItemHandler,
@@ -118,19 +120,21 @@ router.post(
 router.patch(
   "/:id",
   authenticate,
+  requireRole("OWNER", "MANAGER"),
   upload.single("image"),
   verifyUploadedImageSignature,
   updateMenuItemHandler,
 );
 
 // DELETE /api/menu/:id
-router.delete("/:id", authenticate, deleteMenuItemHandler);
+router.delete("/:id", authenticate, requireRole("OWNER", "MANAGER"), deleteMenuItemHandler);
 
 // PATCH /api/menu/:id/availability — inline "Available" switch in MenuPage.
 // No multer needed: the body is a small JSON `{ available: boolean }`.
 router.patch(
   "/:id/availability",
   authenticate,
+  requireRole("OWNER", "MANAGER"),
   toggleMenuItemAvailabilityHandler,
 );
 

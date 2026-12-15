@@ -159,8 +159,19 @@ export async function getMySubscription(
   if (!restaurant) {
     throw new AppError("Restaurant not found", 404);
   }
+  return getSubscriptionByRestaurantId(restaurant.id);
+}
 
-  const sub = await restaurantRepository.findSubscriptionByRestaurantId(restaurant.id);
+/**
+ * Subscription view by restaurant id (Phase 17): the principal-scoped
+ * core behind `getMySubscription`, used for staff principals (e.g. a
+ * MANAGER viewing billing) whose identity is not the owner User.
+ */
+export async function getSubscriptionByRestaurantId(
+  restaurantId: string,
+): Promise<SubscriptionView | null> {
+  const sub =
+    await restaurantRepository.findSubscriptionByRestaurantId(restaurantId);
   if (!sub) {
     return null;
   }
@@ -347,9 +358,26 @@ export async function getMyPlanChangeRequests(
     throw new AppError("Restaurant not found", 404);
   }
 
-  return restaurantRepository.listPlanChangeRequests({
-    restaurantId: restaurant.id,
-  });
+  return getPlanChangeRequestsByRestaurantId(restaurant.id);
+}
+
+/** Requests by restaurant id (Phase 17 principal-scoped core). */
+export async function getPlanChangeRequestsByRestaurantId(
+  restaurantId: string,
+): Promise<Array<PlanChangeRequest & { plan: Plan }>> {
+  return restaurantRepository.listPlanChangeRequests({ restaurantId });
+}
+
+/**
+ * Restaurant row by id for principal-scoped reads (Phase 17).
+ * @throws AppError (404) if no such restaurant exists.
+ */
+export async function getRestaurantById(restaurantId: string) {
+  const restaurant = await restaurantRepository.findRestaurantById(restaurantId);
+  if (!restaurant) {
+    throw new AppError("Restaurant not found", 404);
+  }
+  return restaurant;
 }
 
 // ─── /auth/me (user + restaurant + subscription) ─────────────────────────

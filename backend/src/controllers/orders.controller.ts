@@ -15,19 +15,14 @@ import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import { AppError } from "../error/AppError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { successResponse } from "../utils/apiResponse.js";
+import { resolveRestaurantId } from "../utils/requestPrincipal.js";
 
 // ─── Shared helper ────────────────────────────────────────────────────────
 
 async function getRestaurantIdFromRequest(req: Request): Promise<string> {
-  const userId = req.user?.id;
-  if (!userId) {
-    throw new AppError("Authentication required", 401);
-  }
-  const restaurant = await restaurantRepository.findRestaurantByOwnerId(userId);
-  if (!restaurant) {
-    throw new AppError("Restaurant not found", 404);
-  }
-  return restaurant.id;
+  // Phase 17: principal-aware resolution (staff restaurantId first,
+  // owner lookup fallback) — see utils/requestPrincipal.ts.
+  return resolveRestaurantId(req);
 }
 
 function extractRouteId(raw: string | string[]): string {
@@ -151,7 +146,13 @@ export const updateOrderStatusHandler = asyncHandler(
     const restaurantId = await getRestaurantIdFromRequest(req);
     const id = extractRouteId(req.params.id);
     const data = validateUpdateOrderStatus(req.body);
-    const order = await updateOrderStatus(restaurantId, id, data);
+    const actor = req.principal
+      ? {
+          kind: req.principal.kind,
+          staffRole: req.principal.staffRole,
+        }
+      : undefined;
+    const order = await updateOrderStatus(restaurantId, id, data, actor);
     successResponse(res, 200, "Order status updated", order);
   },
 );

@@ -17,6 +17,8 @@ import { generateOtp } from "../utils/generateOtp.js";
 import { generateToken, getAuthCookieOptions } from "../utils/generateToken.js";
 import { AppError } from "../error/AppError.js";
 import { disconnectUserSockets } from "../socket.js";
+import { staffRepository } from "../repositories/staff.repository.js";
+import { mapStaffRole, type StaffRoleKey } from "../types/auth-user.js";
 
 /**
  * Minimal structural type for the Prisma client passed to an interactive
@@ -496,6 +498,106 @@ export async function loginUser(input: LoginPayload): Promise<LoginResult> {
   const { password: _omit, ...publicUser } = user;
 
   return { token, user: publicUser };
+}
+
+// ─── Staff login (Phase 17) ─────────────────────────────────────────────────
+
+export interface StaffLoginResult {
+  token: string;
+  staff: {
+    id: string;
+    name: string;
+    email: string;
+    kind: "staff";
+    staffRole: StaffRoleKey;
+    restaurantId: string;
+  };
+}
+
+/**
+ * Authenticate a staff member against their restaurant-scoped record.
+ *
+ * The restaurant is resolved from the slug (public identifier, not a
+ * secret), then the staff row by (restaurantId, email) — staff emails
+ * are unique per restaurant, so the same email may legitimately exist
+ * in several restaurants with different passwords. Every credential
+ * failure (unknown slug, unknown email, inactive staff, no password set,
+ * wrong password) returns the SAME generic 401 so callers cannot probe
+ * which factor failed. Suspension mirrors owner login (403).
+ *
+ * The issued JWT carries the explicit `kind: "staff"` claim plus
+ * staffRole/restaurantId/tv; `authenticate` re-resolves all of it from
+ * the DB row on every request and never trusts the claims for tenancy.
+ */
+export async function loginStaff(input: {
+  restaurantSlug: string;
+  email: string;
+  password: string;
+}): Promise<StaffLoginResult> {
+  const invalidCredentials = () =>
+    new AppError("Invalid email or password", 401);
+
+  const restaurant = await restaurantRepository.findRestaurantBySlug(
+    input.restaurantSlug.trim(),
+  );
+  if (!restaurant) throw invalidCredentials();
+
+  const staff = await staffRepository.findStaffByRestaurantAndEmail(
+    restaurant.id,
+    input.email.trim().toLowerCase(),
+  );
+  if (!staff || staff.status !== "Active" || !staff.passwordHash) {
+    throw invalidCredentials();
+  }
+  const passwordMatches = await bcrypt.compare(input.password, staff.passwordHash);
+  if (!passwordMatches) throw invalidCredentials();
+
+  if (restaurant.status !== "Active") {
+    throw new AppError(
+      "Your account has been suspended by the administrator.",
+      403,
+    );
+  }
+
+  const staffRole = mapStaffRole(staff.role);
+  const token = generateToken(
+    {
+      id: staff.id,
+      name: staff.name,
+      email: staff.email,
+      kind: "staff",
+      staffRole,
+      restaurantId: staff.restaurantId,
+      tv: staff.tokenVersion,
+      role: "STAFF",
+    },
+    "1d",
+  );
+
+  return {
+    token,
+    staff: {
+      id: staff.id,
+      name: staff.name,
+      email: staff.email,
+      kind: "staff",
+      staffRole,
+      restaurantId: staff.restaurantId,
+    },
+  };
+}
+
+/**
+ * Revoke ALL sessions for a staff member (staff logout, Phase 17):
+ * bump the staff tokenVersion and sever live sockets, mirroring the
+ * owner-path `revokeAllSessions`.
+ */
+export async function revokeStaffSessions(staffId: string): Promise<void> {
+  await prisma.staff.update({
+    where: { id: staffId },
+    data: { tokenVersion: { increment: 1 } },
+  });
+  disconnectUserSockets(staffId);
 }
 
 /**

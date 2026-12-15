@@ -135,6 +135,48 @@ export function validateLogin(body: unknown): LoginPayload {
   };
 }
 
+export interface StaffLoginPayload {
+  restaurantSlug: string;
+  email: string;
+  password: string;
+}
+
+/**
+ * Validates the staff-login request body (Phase 17).
+ *
+ * Rules:
+ * - `restaurantSlug`: required non-empty string (staff emails are unique
+ *   per restaurant, so the slug scopes the credential lookup server-side)
+ * - `email`: required, valid email format (normalised to lowercase)
+ * - `password`: required non-empty string
+ */
+export function validateStaffLogin(body: unknown): StaffLoginPayload {
+  if (body === null || typeof body !== "object") {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+  const raw = body as Record<string, unknown>;
+
+  if (typeof raw.restaurantSlug !== "string" || raw.restaurantSlug.trim() === "") {
+    throw new ValidationError("restaurantSlug is required");
+  }
+  if (typeof raw.email !== "string" || !EMAIL_RE.test(raw.email)) {
+    throw new ValidationError(
+      "email is required and must be a valid email address",
+    );
+  }
+  if (typeof raw.password !== "string" || raw.password.trim() === "") {
+    throw new ValidationError(
+      "password is required and must be a non-empty string",
+    );
+  }
+
+  return {
+    restaurantSlug: raw.restaurantSlug.trim(),
+    email: raw.email.trim().toLowerCase(),
+    password: raw.password,
+  };
+}
+
 /**
  * Validates the forgot-password request body.
  *

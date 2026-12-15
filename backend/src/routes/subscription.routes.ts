@@ -14,6 +14,7 @@ import {
 } from "../controllers/subscription.controller.js";
 import { validateChangeSubscription, validatePlanChangeRequest } from "../validations/restaurant.validation.js";
 import { authenticate } from "../middlewares/authenticate.js";
+import { requireRole } from "../middlewares/requireRole.js";
 
 const subscriptionRouter = Router();
 
@@ -40,25 +41,30 @@ function validateRequest<
 // ─── Routes ──────────────────────────────────────────────────────────────
 
 subscriptionRouter.get("/plans", listPlansHandler);
+// Phase 17 RBAC: billing view OWNER/MANAGER; plan-change creation OWNER.
 subscriptionRouter.get(
   "/subscription",
   authenticate,
+  requireRole("OWNER", "MANAGER"),
   getMySubscriptionHandler,
 );
 subscriptionRouter.get(
   "/subscription/requests",
   authenticate,
+  requireRole("OWNER", "MANAGER"),
   getMyPlanChangeRequestsHandler,
 );
 subscriptionRouter.post(
   "/subscription/change",
   authenticate,
+  requireRole("OWNER"),
   validateRequest(validateChangeSubscription),
   changeSubscriptionHandler,
 );
 subscriptionRouter.post(
   "/subscription/request-change",
   authenticate,
+  requireRole("OWNER"),
   validateRequest(validatePlanChangeRequest),
   requestPlanChangeHandler,
 );

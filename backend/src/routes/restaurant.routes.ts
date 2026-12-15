@@ -18,6 +18,7 @@ import {
   validateRestaurantSettings,
 } from "../validations/restaurant.validation.js";
 import { authenticate } from "../middlewares/authenticate.js";
+import { requireRole } from "../middlewares/requireRole.js";
 
 const restaurantRouter = Router();
 
@@ -57,6 +58,7 @@ restaurantRouter.get(
 restaurantRouter.put(
   "/me",
   authenticate,
+  requireRole("OWNER"),
   validateRequest(validateUpdateRestaurant),
   updateMyRestaurantHandler,
 );
@@ -65,11 +67,13 @@ restaurantRouter.put(
 restaurantRouter.get(
   "/me/settings",
   authenticate,
+  requireRole("OWNER", "MANAGER"),
   getRestaurantSettingsHandler,
 );
 restaurantRouter.put(
   "/me/settings",
   authenticate,
+  requireRole("OWNER"),
   validateRequest(validateRestaurantSettings),
   updateRestaurantSettingsHandler,
 );

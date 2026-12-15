@@ -327,10 +327,55 @@ export async function createOrder(
  *   different restaurant.
  * @throws ValidationError (400) when the transition is not legal.
  */
+/**
+ * Actor context for status transitions (Phase 17 RBAC). `undefined`
+ * (internal callers / legacy tests) is treated as the owner.
+ */
+export interface OrderTransitionActor {
+  kind: "owner" | "staff";
+  staffRole?: import("../types/auth-user.js").StaffRoleKey;
+}
+
+/**
+ * Per-role transition permissions (Phase 17), checked AFTER the generic
+ * workflow legality (`assertValidTransition`):
+ *  - OWNER / MANAGER: all otherwise-valid transitions.
+ *  - WAITER: →Served, and cancellation only before preparation (from New).
+ *  - KITCHEN: New→Preparing and Preparing→Ready only.
+ *  - CASHIER: Served→Completed only (payment capture fields ride along
+ *    on that transition via the existing input; no gateway involved).
+ * Same-status replays are no-ops handled by the caller before this runs.
+ *
+ * @throws AppError (403) when the actor's role may not perform the move.
+ */
+export function assertActorCanTransition(
+  actor: OrderTransitionActor | undefined,
+  from: OrderStatus,
+  to: OrderStatus,
+): void {
+  if (!actor || actor.kind === "owner") return;
+  const role = actor.staffRole;
+  if (role === "MANAGER") return;
+  const allowed =
+    (role === "WAITER" &&
+      (to === "Served" || (to === "Cancelled" && from === "New"))) ||
+    (role === "KITCHEN" &&
+      ((from === "New" && to === "Preparing") ||
+        (from === "Preparing" && to === "Ready"))) ||
+    (role === "CASHIER" && from === "Served" && to === "Completed");
+  if (!allowed) {
+    throw new AppError(
+      "You do not have permission to perform this status transition",
+      403,
+    );
+  }
+}
+
 export async function updateOrderStatus(
   restaurantId: string,
   id: string,
   input: UpdateOrderStatusInput,
+  actor?: OrderTransitionActor,
 ): Promise<Order> {
   const order = await orderRepository.findOrderWithItems(restaurantId, id);
   if (!order) {
@@ -377,6 +422,9 @@ export async function updateOrderStatus(
     }
 
     assertValidTransition(fresh.status as OrderStatus, input.status);
+    // Phase 17 RBAC: per-role transition permission, checked against the
+    // locked fresh status inside the transaction (authoritative).
+    assertActorCanTransition(actor, fresh.status as OrderStatus, input.status);
 
     const saved = await tx.order.update({ where: { id }, data });
     if (isTerminal && fresh.tableId) {

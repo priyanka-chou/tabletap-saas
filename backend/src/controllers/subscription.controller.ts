@@ -1,10 +1,11 @@
 import type { NextFunction, Request, Response } from "express";
 import {
   listPlans,
-  getMySubscription,
+  getSubscriptionByRestaurantId,
   requestPlanChange,
-  getMyPlanChangeRequests,
+  getPlanChangeRequestsByRestaurantId,
 } from "../services/restaurant.service.js";
+import { resolveRestaurantId } from "../utils/requestPrincipal.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { successResponse } from "../utils/apiResponse.js";
 import { AppError } from "../error/AppError.js";
@@ -40,7 +41,9 @@ export const getMySubscriptionHandler = asyncHandler(
       throw new AppError("Authentication required", 401);
     }
 
-    const subscription = await getMySubscription(req.user.id);
+    // Phase 17: principal-scoped (a MANAGER may view billing).
+    const restaurantId = await resolveRestaurantId(req);
+    const subscription = await getSubscriptionByRestaurantId(restaurantId);
 
     successResponse(
       res,
@@ -128,7 +131,8 @@ export const getMyPlanChangeRequestsHandler = asyncHandler(
       throw new AppError("Authentication required", 401);
     }
 
-    const requests = await getMyPlanChangeRequests(req.user.id);
+    const restaurantId = await resolveRestaurantId(req);
+    const requests = await getPlanChangeRequestsByRestaurantId(restaurantId);
 
     successResponse(
       res,

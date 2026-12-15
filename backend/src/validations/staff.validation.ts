@@ -26,6 +26,32 @@ export interface CreateStaffInput {
   role: StaffRole;
   status: StaffStatus;
   phone?: string;
+  /**
+   * Optional initial login password (Phase 17). Plaintext only on the
+   * wire — the service hashes it (bcrypt) and it is never stored or
+   * returned. Omit to create a directory-only record that cannot log in.
+   */
+  password?: string;
+}
+
+/** Password policy shared by staff create + owner-initiated reset. */
+export const STAFF_PASSWORD_MIN_LENGTH = 8;
+
+function coerceStaffPassword(raw: unknown, required: boolean): string | undefined {
+  if (raw === undefined) {
+    if (required) {
+      throw new ValidationError(
+        `password is required and must be at least ${STAFF_PASSWORD_MIN_LENGTH} characters`,
+      );
+    }
+    return undefined;
+  }
+  if (typeof raw !== "string" || raw.length < STAFF_PASSWORD_MIN_LENGTH) {
+    throw new ValidationError(
+      `password must be at least ${STAFF_PASSWORD_MIN_LENGTH} characters`,
+    );
+  }
+  return raw;
 }
 
 export interface UpdateStaffInput {
@@ -98,7 +124,22 @@ export function validateCreateStaff(body: unknown): CreateStaffInput {
     typeof raw.phone === "string" && raw.phone.trim() !== ""
       ? raw.phone.trim()
       : undefined;
-  return { name, email, role, status, phone };
+  const password = coerceStaffPassword(raw.password, false);
+  return { name, email, role, status, phone, password };
+}
+
+/** Body for POST /api/staff/:id/password (owner-initiated reset, Phase 17). */
+export function validateSetStaffPassword(body: unknown): { password: string } {
+  if (body === null || typeof body !== "object") {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+  const password = coerceStaffPassword(
+    (body as Record<string, unknown>).password,
+    true,
+  );
+  // coerceStaffPassword with required=true never returns undefined; the
+  // fallback only satisfies the type checker.
+  return { password: password ?? "" };
 }
 
 export function validateUpdateStaff(body: unknown): UpdateStaffInput {

@@ -12,6 +12,7 @@ import {
   updateOrderStatusHandler,
 } from "../controllers/orders.controller.js";
 import { authenticate } from "../middlewares/authenticate.js";
+import { requireRole } from "../middlewares/requireRole.js";
 
 const router = Router();
 
@@ -22,7 +23,12 @@ router.get("/", authenticate, getOrdersHandler);
 router.get("/:id", authenticate, getOrderHandler);
 
 // POST /api/orders
-router.post("/", authenticate, createOrderHandler);
+router.post(
+  "/",
+  authenticate,
+  requireRole("OWNER", "MANAGER", "WAITER", "CASHIER"),
+  createOrderHandler,
+);
 
 // PATCH /api/orders/:id/status
 router.patch("/:id/status", authenticate, updateOrderStatusHandler);

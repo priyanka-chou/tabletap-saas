@@ -10,6 +10,7 @@ import {
   sendOtp,
   verifyOtpHandler,
   login,
+  staffLogin,
   getCurrentUserHandler,
   forgotPasswordHandler,
   verifyResetOtpHandler,
@@ -21,6 +22,7 @@ import {
   validateSendOtp,
   validateVerifyOtp,
   validateLogin,
+  validateStaffLogin,
   validateForgotPassword,
   validateVerifyResetOtp,
   validateResetPassword,
@@ -63,6 +65,9 @@ authRouter.post("/signup", validateRequest(validateSignup), register);
 authRouter.post("/send-otp", validateRequest(validateSendOtp), sendOtp);
 authRouter.post("/verify-otp", validateRequest(validateVerifyOtp), verifyOtpHandler);
 authRouter.post("/login", validateRequest(validateLogin), login);
+// Staff login (Phase 17): slug-scoped credentials, same /api/auth rate
+// limiter as owner login. Rate limiting is inherited from app.ts.
+authRouter.post("/staff/login", validateRequest(validateStaffLogin), staffLogin);
 authRouter.get("/me", authenticate, getCurrentUserHandler);
 
 // ─── Password-reset flow ────────────────────────────────────────────────

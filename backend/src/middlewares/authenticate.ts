@@ -4,7 +4,9 @@ import jwt from "jsonwebtoken";
 import { AppError } from "../error/AppError.js";
 import { authRepository } from "../repositories/auth.repository.js";
 import { restaurantRepository } from "../repositories/restaurant.repository.js";
+import { staffRepository } from "../repositories/staff.repository.js";
 import type { AuthUser } from "../types/auth-user.js";
+import { mapStaffRole } from "../types/auth-user.js";
 import type { Restaurant } from "../generated/prisma/client.js";
 
 // The active implementation accepts the JWT from either the Authorization
@@ -96,6 +98,82 @@ export async function authenticate(
 
   if (typeof id !== "string" || typeof email !== "string") {
     throw new AppError("Malformed token payload", 401);
+  }
+
+  // 3a. Staff principal branch (Phase 17): selected ONLY by the explicit
+  // `kind: "staff"` claim (never inferred from other fields). Identity and
+  // tenancy are resolved from the Staff DB row — a client-supplied
+  // restaurantId claim is never trusted. Staff get the same suspension +
+  // subscription-expiry gates as owners; there is no super-admin exemption
+  // for staff (the exemption is an owner-email property).
+  if (claims.kind === "staff") {
+    try {
+      const staff = await staffRepository.findStaffById(id);
+      if (!staff || staff.status !== "Active") {
+        throw new AppError("Invalid authentication token", 401);
+      }
+      const staffClaimVersion =
+        typeof claims.tv === "number" ? claims.tv : 1;
+      if (staffClaimVersion !== staff.tokenVersion) {
+        throw new AppError("Invalid authentication token", 401);
+      }
+      const staffRestaurant = await restaurantRepository.findRestaurantById(
+        staff.restaurantId,
+      );
+      if (!staffRestaurant) {
+        throw new AppError("Invalid authentication token", 401);
+      }
+      if (staffRestaurant.status !== "Active") {
+        throw new AppError(
+          "Your account has been suspended by the administrator.",
+          403,
+        );
+      }
+      const isBillingPath =
+        req.path === "/api/plans" ||
+        req.path === "/plans" ||
+        req.path === "/api/subscription" ||
+        req.path.startsWith("/api/subscription/") ||
+        req.path === "/subscription" ||
+        req.path.startsWith("/subscription/");
+      if (!isBillingPath) {
+        const sub = await restaurantRepository.findSubscriptionByRestaurantId(
+          staff.restaurantId,
+        );
+        if (sub) {
+          const isExpired =
+            sub.status === "EXPIRED" ||
+            sub.status === "CANCELLED" ||
+            (sub.endsAt !== null && sub.endsAt.getTime() < Date.now());
+          if (isExpired) {
+            throw new AppError(
+              "Your subscription has expired. Renew your plan to keep using TableTap.",
+              403,
+            );
+          }
+        }
+      }
+      req.user = {
+        id: staff.id,
+        name: staff.name,
+        email: staff.email,
+        role: "STAFF",
+      } as unknown as AuthUser;
+      req.principal = {
+        kind: "staff",
+        id: staff.id,
+        email: staff.email,
+        name: staff.name,
+        restaurantId: staff.restaurantId,
+        staffRole: mapStaffRole(staff.role),
+      };
+      next();
+      return;
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      console.error("[authenticate] staff check failed:", err);
+      throw new AppError("Authentication failed", 500);
+    }
   }
 
   // 3b. Session-revocation check (Phase 16): the token's `tv` claim must
@@ -209,6 +287,16 @@ export async function authenticate(
 
   // 6. Attach to the request for downstream handlers.
   req.user = { id, name, email, role } as unknown as AuthUser;
+  req.principal = {
+    kind: "owner",
+    id,
+    email,
+    name: typeof name === "string" ? name : undefined,
+    // Null only when the owner has no restaurant yet or is the super
+    // admin (whose lookup is intentionally skipped above); controller
+    // helpers fall back to the owner lookup in that case.
+    restaurantId: restaurant?.id ?? null,
+  };
 
   next();
 }

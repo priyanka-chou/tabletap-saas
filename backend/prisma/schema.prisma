@@ -290,8 +290,14 @@ model Staff {
   phone        String?
   role         String // "Manager" | "Waiter" | "Kitchen Staff" | "Cashier"
   status       String   @default("Active") // "Active" | "Inactive"
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  // Staff login credentials (Phase 17). Nullable: pre-existing directory
+  // records have no password and cannot log in until the owner sets one.
+  // tokenVersion mirrors users.tokenVersion for session revocation:
+  // logout, password reset and deactivation bump it to kill all tokens.
+  passwordHash   String?
+  tokenVersion   Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   restaurant Restaurant @relation(fields: [restaurantId], references: [id])
 

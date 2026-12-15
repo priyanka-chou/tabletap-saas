@@ -15,6 +15,8 @@ export interface CreateStaffData {
   role: string;
   status: string;
   phone?: string;
+  /** Bcrypt hash (Phase 17) — set only by the service, never from clients. */
+  passwordHash?: string | null;
 }
 
 export type UpdateStaffData = Prisma.StaffUpdateManyMutationInput;
@@ -24,6 +26,13 @@ export interface StaffRepository {
   findStaffByRestaurantAndId(
     restaurantId: string,
     id: string,
+  ): Promise<Staff | null>;
+  /** Global lookup by primary key — used by auth (principal resolution). */
+  findStaffById(id: string): Promise<Staff | null>;
+  /** Scoped lookup for staff login (restaurantId + email unique pair). */
+  findStaffByRestaurantAndEmail(
+    restaurantId: string,
+    email: string,
   ): Promise<Staff | null>;
   create(restaurantId: string, data: CreateStaffData): Promise<Staff>;
   update(
@@ -48,6 +57,22 @@ export class StaffRepositoryImpl implements StaffRepository {
   ): Promise<Staff | null> {
     return prisma.staff.findFirst({
       where: { id, restaurantId },
+    });
+  }
+
+  async findStaffById(id: string): Promise<Staff | null> {
+    return prisma.staff.findUnique({ where: { id } });
+  }
+
+  async findStaffByRestaurantAndEmail(
+    restaurantId: string,
+    email: string,
+  ): Promise<Staff | null> {
+    // Case-insensitive match: staff emails created before Phase 17 were
+    // stored as typed; the unique constraint remains case-sensitive at
+    // the DB level, this lookup only affects login resolution.
+    return prisma.staff.findFirst({
+      where: { restaurantId, email: { equals: email, mode: "insensitive" } },
     });
   }
 
