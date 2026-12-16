@@ -11,6 +11,8 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 import type { AuthUser } from "../../services/authApi";
 import { getSocket } from "../../services/socket";
+import { getRestaurant } from "../../services/restaurantApi";
+import RestaurantLogo from "./RestaurantLogo";
 import {
   getNotifications,
   getUnreadNotificationCount,
@@ -84,6 +86,27 @@ const Header = ({
   isLoading,
 }: HeaderProps) => {
   const navigate = useNavigate();
+
+  // Phase 20: restaurant branding (logo) for the dashboard header.
+  const [restaurant, setRestaurant] = useState<{
+    name: string;
+    logoUrl: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    let isActive = true;
+    getRestaurant()
+      .then((r) => {
+        if (isActive) setRestaurant({ name: r.name, logoUrl: r.logoUrl });
+      })
+      .catch(() => {
+        // Branding is optional for the header; ignore fetch failures.
+      });
+    return () => {
+      isActive = false;
+    };
+  }, [user]);
 
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -222,6 +245,15 @@ const Header = ({
         >
           <Menu className="h-5 w-5" />
         </button>
+
+        {/* Phase 20: shared restaurant logo (initials fallback). */}
+        {restaurant ? (
+          <RestaurantLogo
+            size="sm"
+            name={restaurant.name}
+            logoUrl={restaurant.logoUrl}
+          />
+        ) : null}
 
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-orange-500">

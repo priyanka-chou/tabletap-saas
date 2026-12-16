@@ -1,10 +1,16 @@
-import { ChefHat, Clock3, MapPin, QrCode, Sparkles, Users } from "lucide-react";
+import { Clock3, MapPin, QrCode, Sparkles, Users } from "lucide-react";
+import RestaurantLogo from "../Restaurant/RestaurantLogo";
+import { openStatusLabel } from "../../utils/restaurantDisplay";
 
 type RestaurantHeaderProps = {
   restaurantName?: string;
   tableNumber?: string;
   address?: string;
-  logoUrl?: string;
+  logoUrl?: string | null;
+  /** Restaurant description (Phase 20); shown under the name. */
+  description?: string | null;
+  /** Server-evaluated open state (Phase 18). */
+  isOpenNow?: boolean;
 };
 
 const RestaurantHeader = ({
@@ -12,22 +18,20 @@ const RestaurantHeader = ({
   tableNumber,
   address,
   logoUrl,
+  description,
+  isOpenNow = true,
 }: RestaurantHeaderProps) => (
   <header className="sticky top-0 z-30 border-b border-orange-100 bg-white/95 backdrop-blur">
     <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
-          {logoUrl ? (
-            <img
-              src={logoUrl}
-              alt={restaurantName}
-              className="h-11 w-11 shrink-0 rounded-2xl object-cover shadow-sm"
-            />
-          ) : (
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-orange-500 text-white shadow-sm shadow-orange-200">
-              <ChefHat className="h-6 w-6" strokeWidth={1.8} />
-            </span>
-          )}
+          {/* Shared RestaurantLogo: logo when available, initials
+              fallback when not / broken. */}
+          <RestaurantLogo
+            size="md"
+            name={restaurantName || "Restaurant"}
+            logoUrl={logoUrl ?? undefined}
+          />
           <div className="min-w-0">
             <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-orange-500">
               Welcome to
@@ -35,6 +39,11 @@ const RestaurantHeader = ({
             <h1 className="truncate text-lg font-extrabold tracking-tight text-slate-900 sm:text-xl">
               {restaurantName}
             </h1>
+            {description ? (
+              <p className="mt-0.5 break-words text-xs text-slate-500">
+                {description}
+              </p>
+            ) : null}
           </div>
         </div>
 
@@ -61,7 +70,7 @@ const RestaurantHeader = ({
         </span>
         <span className="inline-flex items-center gap-1.5">
           <Clock3 className="h-4 w-4 text-orange-500" />
-          Open
+          {openStatusLabel(isOpenNow)}
         </span>
         <span className="inline-flex items-center gap-1.5">
           <Sparkles className="h-4 w-4 text-orange-500" />

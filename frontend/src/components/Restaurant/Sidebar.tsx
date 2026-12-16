@@ -16,9 +16,12 @@ import {
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { logout } from "../../services/authApi";
+import { getRestaurant } from "../../services/restaurantApi";
 import { getPrincipalHints, roleAllows, type RoleKey } from "../../utils/roles";
+import RestaurantLogo from "./RestaurantLogo";
 
 type NavItem = {
   label: string;
@@ -65,6 +68,26 @@ function SidebarContent({
   const navigate = useNavigate();
   const toggleLabel = isTabletExpanded ? "Collapse sidebar" : "Expand sidebar";
 
+  // Phase 20: restaurant branding (logo) for the sidebar branding area.
+  const [restaurant, setRestaurant] = useState<{
+    name: string;
+    logoUrl: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let isActive = true;
+    getRestaurant()
+      .then((r) => {
+        if (isActive) setRestaurant({ name: r.name, logoUrl: r.logoUrl });
+      })
+      .catch(() => {
+        // Branding is optional; ignore fetch failures.
+      });
+    return () => {
+      isActive = false;
+    };
+  }, []);
+
   const handleLogout = async () => {
     await logout();
     navigate("/login");
@@ -87,9 +110,19 @@ function SidebarContent({
         }`}
       >
         <div className="flex items-center gap-3">
-          <span className="grid h-10 w-10 place-items-center rounded-full bg-orange-500 text-white shadow-sm">
-            <QrCode className="h-5 w-5" strokeWidth={2} />
-          </span>
+          {/* Phase 20: show the restaurant logo when set; otherwise keep
+              the existing TableTap brand icon. */}
+          {restaurant?.logoUrl ? (
+            <RestaurantLogo
+              size="sm"
+              name={restaurant?.name ?? "Restaurant"}
+              logoUrl={restaurant?.logoUrl}
+            />
+          ) : (
+            <span className="grid h-10 w-10 place-items-center rounded-full bg-orange-500 text-white shadow-sm">
+              <QrCode className="h-5 w-5" strokeWidth={2} />
+            </span>
+          )}
           {!compact && (
             <span className="text-xl font-extrabold text-slate-900">
               Table<span className="text-orange-500">Tap</span>

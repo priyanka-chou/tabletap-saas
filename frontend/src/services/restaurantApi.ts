@@ -7,6 +7,7 @@ export interface Restaurant {
   ownerId: string;
   name: string;
   slug: string;
+  description: string | null;
   phone: string | null;
   address: string | null;
   logoUrl: string | null;
@@ -18,6 +19,7 @@ export interface UpdateRestaurantInput {
   name?: string;
   phone?: string | null;
   address?: string | null;
+  description?: string | null;
   logoUrl?: string | null;
 }
 
@@ -59,6 +61,35 @@ export const updateRestaurant = async (
   const response = await api.put<SuccessEnvelope<Restaurant>>(
     "/restaurants/me",
     payload,
+  );
+  return response.data.data;
+};
+
+/**
+ * POST /restaurants/me/logo (multipart, OWNER only).
+ *
+ * Sends the selected file as a "logo" form part; axios/browser sets the
+ * multipart boundary automatically (do not force a Content-Type).
+ */
+export const uploadRestaurantLogo = async (
+  file: File,
+): Promise<Restaurant> => {
+  const formData = new FormData();
+  formData.append("logo", file);
+  const response = await api.post<SuccessEnvelope<Restaurant>>(
+    "/restaurants/me/logo",
+    formData,
+  );
+  return response.data.data;
+};
+
+/**
+ * DELETE /restaurants/me/logo (OWNER only).
+ * Removes the stored logo (DB field + owned file).
+ */
+export const removeRestaurantLogo = async (): Promise<Restaurant> => {
+  const response = await api.delete<SuccessEnvelope<Restaurant>>(
+    "/restaurants/me/logo",
   );
   return response.data.data;
 };

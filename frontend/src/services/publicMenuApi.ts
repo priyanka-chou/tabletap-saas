@@ -25,6 +25,8 @@ export interface PublicRestaurantInfo {
   slug: string;
   address: string | null;
   phone: string | null;
+  /** Free-text description (Phase 20); null when not set. */
+  description: string | null;
   logoUrl: string | null;
   settings: Record<string, unknown> | null;
   /** Normalized weekly schedule (Phase 18); null = always open. */

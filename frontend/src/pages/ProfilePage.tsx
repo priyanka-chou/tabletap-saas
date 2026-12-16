@@ -1,14 +1,28 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
+  type ChangeEvent,
   type FormEvent,
 } from "react";
-import { Loader2, MapPin, Phone, Save, User } from "lucide-react";
+import {
+  Loader2,
+  MapPin,
+  Phone,
+  Save,
+  User,
+  Upload,
+  Trash2,
+} from "lucide-react";
 import DashboardPanel from "../components/Restaurant/DashboardPanel";
+import RestaurantLogo from "../components/Restaurant/RestaurantLogo";
+import Toast from "../components/ui/Toast";
 import {
   getRestaurant,
   updateRestaurant,
+  uploadRestaurantLogo,
+  removeRestaurantLogo,
   toRestaurantApiError,
 } from "../services/restaurantApi";
 
@@ -18,7 +32,10 @@ type ProfileForm = {
   name: string;
   phone: string;
   address: string;
+  description: string;
 };
+
+type ToastState = { message: string; type: "success" | "error" } | null;
 
 // ── Page ───────────────────────────────────────────────────────────────
 
@@ -29,9 +46,16 @@ type ProfileForm = {
  * (existing restaurantApi service, shared authenticated Axios client),
  * populates the form, and submits updates via PUT /restaurants/me.
  *
- * Note: the restaurant profile endpoint manages name, phone, address and
- * logoUrl. Account email lives on the AuthUser record and is changed
- * through the secure Forgot Password flow, so it is not editable here.
+ * Phase 20 additions: the restaurant description (editable here and
+ * shown on the public menu), logo preview, logo upload (POST
+ * /restaurants/me/logo) and logo removal (DELETE
+ * /restaurants/me/logo). Both logo endpoints are OWNER-only on the
+ * backend; the buttons are shown to the owner profile only.
+ *
+ * Note: the restaurant profile endpoint manages name, phone, address,
+ * description and logoUrl. Account email lives on the AuthUser record
+ * and is changed through the secure Forgot Password flow, so it is not
+ * editable here.
  */
 
 const ProfilePage = () => {
@@ -39,12 +63,18 @@ const ProfilePage = () => {
     name: "",
     phone: "",
     address: "",
+    description: "",
   });
 
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [toast, setToast] = useState<ToastState>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const fetchRestaurant = useCallback(async () => {
     setLoading(true);
@@ -55,7 +85,9 @@ const ProfilePage = () => {
         name: restaurant.name,
         phone: restaurant.phone ?? "",
         address: restaurant.address ?? "",
+        description: restaurant.description ?? "",
       });
+      setLogoUrl(restaurant.logoUrl);
     } catch (err) {
       setPageError(toRestaurantApiError(err).message);
     } finally {
@@ -66,6 +98,12 @@ const ProfilePage = () => {
   useEffect(() => {
     fetchRestaurant();
   }, [fetchRestaurant]);
+
+  const showToast = (message: string, type: "success" | "error") => {
+    setToast({ message, type });
+  };
+
+  const dismissToast = () => setToast(null);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -80,13 +118,52 @@ const ProfilePage = () => {
         name: form.name.trim() || undefined,
         phone: form.phone.trim() || null,
         address: form.address.trim() || null,
+        description: form.description.trim() || null,
       });
       setSaved(true);
+      showToast("Profile updated successfully.", "success");
       window.setTimeout(() => setSaved(false), 2000);
     } catch (err) {
       setPageError(toRestaurantApiError(err).message);
+      showToast(toRestaurantApiError(err).message, "error");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleLogoFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setUploading(true);
+    setPageError("");
+    try {
+      await uploadRestaurantLogo(file);
+      await fetchRestaurant();
+      showToast("Logo uploaded successfully.", "success");
+    } catch (err) {
+      const message = toRestaurantApiError(err).message;
+      setPageError(message);
+      showToast(message, "error");
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleRemoveLogo = async () => {
+    setRemoving(true);
+    setPageError("");
+    try {
+      await removeRestaurantLogo();
+      await fetchRestaurant();
+      showToast("Logo removed successfully.", "success");
+    } catch (err) {
+      const message = toRestaurantApiError(err).message;
+      setPageError(message);
+      showToast(message, "error");
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -114,6 +191,12 @@ const ProfilePage = () => {
         </p>
       </div>
 
+      {toast && (
+        <div className="mt-4">
+          <Toast message={toast.message} type={toast.type} onClose={dismissToast} />
+        </div>
+      )}
+
       {pageError && (
         <div
           role="alert"
@@ -132,7 +215,7 @@ const ProfilePage = () => {
 
       <DashboardPanel
         title="Profile Information"
-        subtitle="Your restaurant name, phone, and address appear on customer-facing pages."
+        subtitle="Your restaurant name, phone, address and description appear on customer-facing pages."
         icon={User}
       >
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
@@ -185,6 +268,83 @@ const ProfilePage = () => {
               }
               className={inputClass}
             />
+          </div>
+
+          <div>
+            <label htmlFor="profile-description" className={labelClass}>
+              <span className="flex items-center gap-1">
+                <User className="h-4 w-4" /> Description
+              </span>
+            </label>
+            <textarea
+              id="profile-description"
+              rows={3}
+              value={form.description}
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, description: event.target.value }))
+              }
+              className={inputClass}
+            />
+            <p className="mt-1 text-xs text-slate-400">
+              Shown on the customer-facing menu (max 500 characters).
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-orange-100 bg-orange-50/40 p-4">
+            <p className="mb-2 text-sm font-semibold text-slate-700">
+              Logo
+            </p>
+            {logoUrl ? (
+              <div className="mb-3 flex items-center gap-3">
+                <RestaurantLogo
+                  size="md"
+                  name={form.name || "Restaurant"}
+                  logoUrl={logoUrl}
+                />
+              </div>
+            ) : (
+              <p className="mb-3 text-sm text-slate-500">
+                No logo set.
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                className="hidden"
+                onChange={handleLogoFileChange}
+                data-testid="logo-file-input"
+              />
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-xl border border-orange-200 bg-white px-4 py-2.5 text-sm font-bold text-orange-600 transition hover:bg-orange-50 disabled:opacity-50"
+              >
+                {uploading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
+                )}
+                {uploading ? "Uploading..." : "Upload logo"}
+              </button>
+              {logoUrl && (
+                <button
+                  type="button"
+                  disabled={removing}
+                  onClick={handleRemoveLogo}
+                  className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-white px-4 py-2.5 text-sm font-bold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+                >
+                  {removing ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-4 w-4" />
+                  )}
+                  Remove logo
+                </button>
+              )}
+            </div>
           </div>
 
           {saved && (

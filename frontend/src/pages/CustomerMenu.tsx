@@ -376,6 +376,8 @@ const CustomerMenu = () => {
         tableNumber={tableNumber != null ? String(tableNumber) : undefined}
         address={restaurant?.address ?? undefined}
         logoUrl={restaurant?.logoUrl ?? undefined}
+        description={restaurant?.description ?? null}
+        isOpenNow={restaurant?.isOpenNow ?? true}
       />
 
       <main className="mx-auto max-w-7xl px-4 pb-32 pt-6 sm:px-6 sm:pt-8 lg:px-8 lg:pb-12">
