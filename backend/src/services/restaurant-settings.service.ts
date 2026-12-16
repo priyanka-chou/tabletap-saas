@@ -7,6 +7,7 @@ import type {
   RestaurantSettingsInput,
   OperatingHoursInput,
 } from "../validations/restaurant.validation.js";
+import { normalizeOperatingHours } from "./operatingHours.service.js";
 
 /**
  * Restaurant settings service — reads and writes the JSON settings column
@@ -19,7 +20,8 @@ import type {
 
 export interface RestaurantSettingsView {
   settings: Record<string, unknown> | null;
-  operatingHours: { open: string | null; close: string | null } | null;
+  /** Canonical weekly schedule (Phase 18), or null = always open. */
+  operatingHours: import("./operatingHours.service.js").NormalizedOperatingHours | null;
 }
 
 /**
@@ -41,11 +43,9 @@ export async function getRestaurantSettings(
       restaurant.settings && typeof restaurant.settings === "object"
         ? (restaurant.settings as Record<string, unknown>)
         : null,
-    operatingHours:
-      restaurant.operatingHours &&
-      typeof restaurant.operatingHours === "object"
-        ? (restaurant.operatingHours as { open: string | null; close: string | null })
-        : null,
+    // Normalized on read (Phase 18): legacy {open,close} blobs present
+    // as the weekly shape; stored data is never mutated by reads.
+    operatingHours: normalizeOperatingHours(restaurant.operatingHours),
   };
 }
 
@@ -61,7 +61,7 @@ export async function getRestaurantSettings(
 export async function updateRestaurantSettings(
   restaurantId: string,
   settings: RestaurantSettingsInput,
-  operatingHours?: OperatingHoursInput,
+  operatingHours?: OperatingHoursInput | null,
 ): Promise<RestaurantSettingsView> {
   const restaurant = await restaurantRepository.findRestaurantById(
     restaurantId,

@@ -16,6 +16,16 @@ import {
   isValidOrderTrackingTokenFormat,
 } from "../utils/orderTrackingToken.js";
 import { ORDER_TRACKING_NOT_FOUND_MESSAGE } from "../validations/orders.validation.js";
+import {
+  closedMessage,
+  getClosingTime,
+  getNextOpeningTime,
+  getTodayHours,
+  isOpenAt,
+  normalizeOperatingHours,
+  type DaySchedule,
+  type NormalizedOperatingHours,
+} from "./operatingHours.service.js";
 /**
  * Public menu service — unauthenticated, used by the customer-facing
  * /customer/menu surface. The restaurant is identified by slug so a
@@ -44,7 +54,16 @@ export interface PublicRestaurantInfo {
   phone: string | null;
   logoUrl: string | null;
   settings: Record<string, unknown> | null;
-  operatingHours: { open: string | null; close: string | null } | null;
+  /** Normalized weekly schedule (Phase 18); null = always open. */
+  operatingHours: NormalizedOperatingHours | null;
+  /** Server-evaluated open state at response time (restaurant-local). */
+  isOpenNow: boolean;
+  /** Today's schedule entry in the restaurant timezone; null if always-open. */
+  todayHours: DaySchedule | null;
+  /** ISO instant of the next opening when closed; null when open/always-open. */
+  nextOpeningTime: string | null;
+  /** ISO instant the current session closes; null when closed/always-open. */
+  closesAt: string | null;
 }
 
 export interface PublicMenuResponse {
@@ -164,6 +183,13 @@ async function buildPublicMenuResponse(
     orderBy: { category: "asc" },
   });
 
+  // Phase 18: evaluate the (normalized) schedule once at response time.
+  // Legacy {open,close} blobs normalize to the weekly shape on read;
+  // stored data is never mutated here.
+  const now = new Date();
+  const schedule = normalizeOperatingHours(restaurant.operatingHours);
+  const openNow = isOpenAt(schedule, now);
+
   const info: PublicRestaurantInfo = {
     id: restaurant.id,
     name: restaurant.name,
@@ -175,11 +201,15 @@ async function buildPublicMenuResponse(
       restaurant.settings && typeof restaurant.settings === "object"
         ? (restaurant.settings as Record<string, unknown>)
         : null,
-    operatingHours:
-      restaurant.operatingHours &&
-      typeof restaurant.operatingHours === "object"
-        ? (restaurant.operatingHours as { open: string | null; close: string | null })
-        : null,
+    operatingHours: schedule,
+    isOpenNow: openNow,
+    todayHours: getTodayHours(schedule, now),
+    nextOpeningTime: openNow
+      ? null
+      : getNextOpeningTime(schedule, now)?.toISOString() ?? null,
+    closesAt: openNow
+      ? getClosingTime(schedule, now)?.toISOString() ?? null
+      : null,
   };
 
   return {
@@ -350,6 +380,23 @@ export async function createPublicOrder(
   // bypassed by editing the request in the browser. See
   // assertRestaurantAcceptingPublic for the exact rules.
   await assertRestaurantAcceptingPublic(restaurant);
+
+  // Operating-hours gate (Phase 18): evaluated after the
+  // suspension/subscription gate (which takes precedence) and before any
+  // menu processing. A single `now` instant is used for the whole
+  // decision. Authenticated/manual orders (POST /api/orders) are NOT
+  // gated — only this public QR flow is.
+  {
+    const now = new Date();
+    const schedule = normalizeOperatingHours(restaurant.operatingHours);
+    if (!isOpenAt(schedule, now)) {
+      throw new AppError(
+        closedMessage(schedule, now),
+        403,
+        "RESTAURANT_CLOSED",
+      );
+    }
+  }
 
   // Verify the menu items belong to this restaurant AND are currently
   // available. We fetch only available items so a disabled item is rejected

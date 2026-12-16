@@ -698,8 +698,8 @@ test("7b. settings update persists at top level (taxRate applied, not nested); v
 
   const row = await client.query('SELECT settings, "operatingHours" FROM restaurants WHERE id = $1', [fx.owner.restaurantId]);
   assert.equal(row.rows[0].settings.taxRate, 0.18);
-  assert.equal(row.rows[0].operatingHours.open, "09:00");
-  assert.equal(row.rows[0].operatingHours.close, "21:00");
+  assert.equal(row.rows[0].operatingHours.weekly.mon.open, "09:00");
+  assert.equal(row.rows[0].operatingHours.weekly.mon.close, "21:00");
 
   const badTax = await api("PUT", "/restaurants/me/settings", { token: t, body: { settings: { taxRate: 1.5 } } });
   assert.equal(badTax.status, 400, `taxRate 1.5: expected 400, got ${badTax.status}`);

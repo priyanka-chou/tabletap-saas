@@ -29,7 +29,18 @@ test("nested body: known keys land at settings top level, no extra nesting", () 
   assert.equal(out.settings.currency, "INR");
   assert.equal(out.settings.customKey, 1, "unknown keys inside settings pass through");
   assert.equal(out.settings.settings, undefined, "no settings.settings nesting");
-  assert.deepEqual(out.operatingHours, { open: "09:00", close: "22:00" });
+  // Phase 18: legacy {open,close} input normalizes to the weekly shape.
+  assert.equal(out.operatingHours.timezone, "Asia/Kolkata");
+  assert.deepEqual(out.operatingHours.weekly.mon, {
+    open: "09:00",
+    close: "22:00",
+    closed: false,
+  });
+  assert.deepEqual(out.operatingHours.weekly.sun, {
+    open: "09:00",
+    close: "22:00",
+    closed: false,
+  });
 });
 
 test("validation is idempotent when run twice (route + controller)", () => {

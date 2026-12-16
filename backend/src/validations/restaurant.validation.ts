@@ -1,4 +1,5 @@
 import { ValidationError } from "../middlewares/error.middleware.js";
+import { validateOperatingHours } from "../services/operatingHours.service.js";
 
 /**
  * Validates the PUT /restaurants/me body.
@@ -133,11 +134,13 @@ export interface RestaurantSettingsInput {
   [key: string]: unknown;
 }
 
-export interface OperatingHoursInput {
-  /** ISO time strings "HH:MM" or null to clear. */
-  open?: string | null;
-  close?: string | null;
-}
+/**
+ * Normalized operating-hours payload (Phase 18). The canonical shape
+ * lives in operatingHours.service.ts; this alias keeps existing import
+ * sites working. `null` in a request body clears the schedule
+ * (always-open); `undefined` (omitted) leaves it untouched.
+ */
+export type OperatingHoursInput = import("../services/operatingHours.service.js").NormalizedOperatingHours;
 
 const CURRENCIES = ["INR", "USD", "EUR"] as const;
 
@@ -190,7 +193,7 @@ function coerceTime(raw: unknown, field: string): string | undefined {
 
 export function validateRestaurantSettings(body: unknown): {
   settings: RestaurantSettingsInput;
-  operatingHours?: OperatingHoursInput;
+  operatingHours?: OperatingHoursInput | null;
 } {
   if (body === null || typeof body !== "object") {
     throw new ValidationError("Request body must be a JSON object");
@@ -244,22 +247,17 @@ export function validateRestaurantSettings(body: unknown): {
     }
   }
 
-  let operatingHours: OperatingHoursInput | undefined;
+  // Phase 18: operating hours are validated/normalized by the operating-
+  // hours service (weekly schedule + IANA timezone; legacy {open,close}
+  // accepted and converted). Omitted = leave unchanged; explicit null
+  // clears the schedule (always-open). Validation is idempotent, which
+  // matters because this validator runs twice (route + controller).
+  let operatingHours: OperatingHoursInput | null | undefined;
   if (raw.operatingHours !== undefined) {
-    if (raw.operatingHours === null) {
-      operatingHours = { open: null, close: null };
-    } else if (typeof raw.operatingHours === "object" && raw.operatingHours !== null) {
-      const hours = raw.operatingHours as Record<string, unknown>;
-      operatingHours = {};
-      if (hours.open !== undefined) {
-        operatingHours.open = coerceTime(hours.open, "operatingHours.open") ?? null;
-      }
-      if (hours.close !== undefined) {
-        operatingHours.close = coerceTime(hours.close, "operatingHours.close") ?? null;
-      }
-    } else {
-      throw new ValidationError("operatingHours must be an object with open/close times");
-    }
+    operatingHours =
+      raw.operatingHours === null
+        ? null
+        : validateOperatingHours(raw.operatingHours);
   }
 
   return { settings, operatingHours };
