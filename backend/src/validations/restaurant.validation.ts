@@ -1,5 +1,9 @@
 import { ValidationError } from "../middlewares/error.middleware.js";
 import { validateOperatingHours } from "../services/operatingHours.service.js";
+import { isSafeLogoUrl } from "../utils/logoUrl.js";
+
+/** Maximum length for the restaurant description (Phase 20). */
+const MAX_DESCRIPTION_LENGTH = 500;
 
 /**
  * Validates the PUT /restaurants/me body.
@@ -11,6 +15,7 @@ export function validateUpdateRestaurant(body: unknown): {
   name?: string;
   phone?: string | null;
   address?: string | null;
+  description?: string | null;
   logoUrl?: string | null;
 } {
   if (body === null || typeof body !== "object") {
@@ -23,6 +28,7 @@ export function validateUpdateRestaurant(body: unknown): {
     name?: string;
     phone?: string | null;
     address?: string | null;
+    description?: string | null;
     logoUrl?: string | null;
   } = {};
 
@@ -45,9 +51,33 @@ export function validateUpdateRestaurant(body: unknown): {
     result.address =
       raw.address === null ? null : String(raw.address).trim() || null;
   }
+  if (raw.description !== undefined) {
+    if (raw.description !== null && typeof raw.description !== "string") {
+      throw new ValidationError("description must be a string or null");
+    }
+    if (raw.description === null) {
+      result.description = null;
+    } else {
+      const trimmed = raw.description.trim();
+      if (trimmed.length > MAX_DESCRIPTION_LENGTH) {
+        throw new ValidationError(
+          `description must be at most ${MAX_DESCRIPTION_LENGTH} characters`,
+        );
+      }
+      result.description = trimmed === "" ? null : trimmed;
+    }
+  }
   if (raw.logoUrl !== undefined) {
     if (raw.logoUrl !== null && typeof raw.logoUrl !== "string") {
       throw new ValidationError("logoUrl must be a string or null");
+    }
+    if (raw.logoUrl !== null) {
+      const trimmed = String(raw.logoUrl).trim();
+      if (!isSafeLogoUrl(trimmed)) {
+        throw new ValidationError(
+          "logoUrl must be an http(s) URL, an application-owned /uploads/ path, or null",
+        );
+      }
     }
     result.logoUrl =
       raw.logoUrl === null ? null : String(raw.logoUrl).trim() || null;

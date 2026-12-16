@@ -8,7 +8,13 @@ import {
 import {
   getMyRestaurantHandler,
   updateMyRestaurantHandler,
+  uploadMyRestaurantLogoHandler,
+  removeMyRestaurantLogoHandler,
 } from "../controllers/restaurant.controller.js";
+import {
+  upload as imageUpload,
+  verifyUploadedImageSignature,
+} from "../middlewares/imageUpload.js";
 import {
   getRestaurantSettingsHandler,
   updateRestaurantSettingsHandler,
@@ -61,6 +67,24 @@ restaurantRouter.put(
   requireRole("OWNER"),
   validateRequest(validateUpdateRestaurant),
   updateMyRestaurantHandler,
+);
+
+// Phase 20: restaurant logo upload (OWNER only). MANAGER/staff may view
+// the logo via the profile endpoints but cannot modify it.
+restaurantRouter.post(
+  "/me/logo",
+  authenticate,
+  requireRole("OWNER"),
+  imageUpload.single("logo"),
+  verifyUploadedImageSignature,
+  uploadMyRestaurantLogoHandler,
+);
+
+restaurantRouter.delete(
+  "/me/logo",
+  authenticate,
+  requireRole("OWNER"),
+  removeMyRestaurantLogoHandler,
 );
 
 // Settings (JSON columns on the Restaurant row)

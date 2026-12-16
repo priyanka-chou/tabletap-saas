@@ -33,6 +33,7 @@ export interface RestaurantRepository {
       name?: string;
       phone?: string | null;
       address?: string | null;
+      description?: string | null;
       logoUrl?: string | null;
       slug?: string;
     },
@@ -147,6 +148,7 @@ export class RestaurantRepositoryImpl implements RestaurantRepository {
       name?: string;
       phone?: string | null;
       address?: string | null;
+      description?: string | null;
       logoUrl?: string | null;
       slug?: string;
     },

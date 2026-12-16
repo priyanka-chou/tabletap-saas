@@ -8,12 +8,16 @@ import type {
 } from "../generated/prisma/client.js";
 import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import { AppError } from "../error/AppError.js";
+import fs from "node:fs";
+import path from "node:path";
+import { unlinkOwnedUpload } from "../utils/logoUrl.js";
 // ─── Public types ──────────────────────────────────────────────────────────
 
 export interface UpdateRestaurantInput {
   name?: string;
   phone?: string | null;
   address?: string | null;
+  description?: string | null;
   logoUrl?: string | null;
 }
 
@@ -67,6 +71,7 @@ export async function updateMyRestaurant(
     name?: string;
     phone?: string | null;
     address?: string | null;
+    description?: string | null;
     logoUrl?: string | null;
     slug?: string;
   } = {};
@@ -75,6 +80,7 @@ export async function updateMyRestaurant(
   // a value (an explicit null means "clear this field").
   if (input.phone !== undefined) data.phone = input.phone;
   if (input.address !== undefined) data.address = input.address;
+  if (input.description !== undefined) data.description = input.description;
   if (input.logoUrl !== undefined) data.logoUrl = input.logoUrl;
 
   // Name change → re-slug so the slug stays consistent with the new name.
@@ -112,6 +118,73 @@ async function buildUniqueSlug(name: string, restaurantId: string): Promise<stri
     if (!stillTaken || stillTaken.id === restaurantId) return candidate;
     i += 1;
   }
+}
+
+// ─── Restaurant logo (Phase 20) ──────────────────────────────────────────
+
+/**
+ * Upload a restaurant logo for the restaurant identified by
+ * `restaurantId` (the caller has already been authorized OWNER-only).
+ *
+ * The uploaded file is expected to already be stored in the uploads
+ * directory (multer + magic-byte verification ran in middleware) and to
+ * have been signature-verified. Its URL is recorded as an
+ * application-owned "/uploads/<file>" path.
+ *
+ * Cleanup rules (Phase 20):
+ *  - The database update happens FIRST. Only if it succeeds is the
+ *    previous logo file unlinked (and only if it was an
+ *    application-owned "/uploads/" path).
+ *  - If the database update fails, the newly uploaded file is removed
+ *    and the previous logo (database untouched) stays intact.
+ *
+ * @throws AppError (404) if the restaurant does not exist.
+ */
+export async function uploadRestaurantLogo(
+  restaurantId: string,
+  filePath: string,
+): Promise<Restaurant> {
+  const restaurant = await getRestaurantById(restaurantId);
+  const fileUrl = `/uploads/${path.basename(filePath)}`;
+  const previousLogo = restaurant.logoUrl;
+
+  try {
+    const updated = await restaurantRepository.updateRestaurant(restaurant.id, {
+      logoUrl: fileUrl,
+    });
+    // Database update succeeded: the previous owned file may now go.
+    unlinkOwnedUpload(previousLogo);
+    return updated;
+  } catch (error) {
+    // Database update failed: remove the newly uploaded file and keep
+    // the previous logo intact.
+    try {
+      fs.unlinkSync(filePath);
+    } catch {
+      /* best effort */
+    }
+    throw error;
+  }
+}
+
+/**
+ * Remove the restaurant's logo: the DB field is cleared to null and the
+ * backing file is unlinked, but only if it was an application-owned
+ * "/uploads/" path (external URLs are never touched).
+ *
+ * @throws AppError (404) if the restaurant does not exist.
+ */
+export async function removeRestaurantLogo(
+  restaurantId: string,
+): Promise<Restaurant> {
+  const restaurant = await getRestaurantById(restaurantId);
+  const previousLogo = restaurant.logoUrl;
+
+  const updated = await restaurantRepository.updateRestaurant(restaurant.id, {
+    logoUrl: null,
+  });
+  unlinkOwnedUpload(previousLogo);
+  return updated;
 }
 
 // ─── Plans ────────────────────────────────────────────────────────────────

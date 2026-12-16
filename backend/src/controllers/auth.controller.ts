@@ -181,6 +181,7 @@ export const getCurrentUserHandler = asyncHandler(
               id: restaurant.id,
               name: restaurant.name,
               slug: restaurant.slug,
+              description: restaurant.description ?? null,
               logoUrl: restaurant.logoUrl,
             }
           : null,
