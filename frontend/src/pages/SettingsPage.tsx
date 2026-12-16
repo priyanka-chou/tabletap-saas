@@ -24,7 +24,9 @@ import {
   getSettings,
   updateSettings,
   toSettingsApiError,
+  type DaySchedule,
   type RestaurantSettings,
+  type WeekdayKey,
 } from "../services/settingsApi";
 import { useNavigate, Link } from "react-router-dom";
 
@@ -44,6 +46,24 @@ type SettingsForm = {
   allowPreOrder: boolean;
   requireTip: boolean;
 };
+
+// ── Operating-hours editor constants (module scope: stable, no hook deps) ──
+
+const WEEKDAYS: { key: WeekdayKey; label: string }[] = [
+  { key: "mon", label: "Monday" },
+  { key: "tue", label: "Tuesday" },
+  { key: "wed", label: "Wednesday" },
+  { key: "thu", label: "Thursday" },
+  { key: "fri", label: "Friday" },
+  { key: "sat", label: "Saturday" },
+  { key: "sun", label: "Sunday" },
+];
+
+const defaultDay = (): DaySchedule => ({
+  open: "09:00",
+  close: "22:00",
+  closed: true,
+});
 
 // ── Page ──────────────────────────────────────────────────────────────────
 
@@ -72,6 +92,21 @@ const SettingsPage = () => {
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [settingsError, setSettingsError] = useState("");
 
+  // Phase 18: weekly operating-hours editor state. `hoursCleared` sends
+  // operatingHours:null on save (always-open). Days default to closed
+  // with 09:00–22:00 prefilled until the owner configures them.
+  const [hoursTimezone, setHoursTimezone] = useState("Asia/Kolkata");
+  const [weekly, setWeekly] = useState<Record<WeekdayKey, DaySchedule>>(() => ({
+    mon: defaultDay(),
+    tue: defaultDay(),
+    wed: defaultDay(),
+    thu: defaultDay(),
+    fri: defaultDay(),
+    sat: defaultDay(),
+    sun: defaultDay(),
+  }));
+  const [hoursCleared, setHoursCleared] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
 
@@ -98,6 +133,47 @@ const SettingsPage = () => {
           allowPreOrder: (s.allowPreOrder as boolean) ?? true,
           requireTip: (s.requireTip as boolean) ?? false,
         });
+      }
+      // Phase 18: initialize the weekly editor from the normalized
+      // schedule (null = always open; editor starts from closed days).
+      const oh = settingsView?.operatingHours as
+        | {
+            timezone?: string;
+            weekly?: Record<string, DaySchedule>;
+            open?: string | null;
+            close?: string | null;
+          }
+        | null
+        | undefined;
+      if (oh) {
+        if (typeof oh.timezone === "string" && oh.timezone) {
+          setHoursTimezone(oh.timezone);
+        }
+        if (oh.weekly) {
+          setWeekly((prev) => {
+            const next = { ...prev };
+            for (const { key } of WEEKDAYS) {
+              if (oh.weekly?.[key]) next[key] = oh.weekly[key];
+            }
+            return next;
+          });
+        } else if (oh.open && oh.close) {
+          // Legacy {open,close} defensive conversion (older API shape).
+          const legacyDay: DaySchedule = {
+            open: oh.open,
+            close: oh.close,
+            closed: false,
+          };
+          setWeekly({
+            mon: { ...legacyDay },
+            tue: { ...legacyDay },
+            wed: { ...legacyDay },
+            thu: { ...legacyDay },
+            fri: { ...legacyDay },
+            sat: { ...legacyDay },
+            sun: { ...legacyDay },
+          });
+        }
       }
     } catch (err) {
       setPageError(toRestaurantApiError(err).message);
@@ -141,7 +217,15 @@ const SettingsPage = () => {
         allowPreOrder: settings.allowPreOrder,
         requireTip: settings.requireTip,
       };
-      await updateSettings({ settings: settingsPayload });
+      await updateSettings({
+        settings: settingsPayload,
+        // Phase 18: weekly schedule (normalized by the backend); null
+        // clears to always-open. Other settings keys are preserved by
+        // sending the full settings payload as before.
+        operatingHours: hoursCleared
+          ? null
+          : { timezone: hoursTimezone, weekly },
+      });
       setSettingsSaved(true);
       window.setTimeout(() => setSettingsSaved(false), 2000);
     } catch (err) {
@@ -374,6 +458,142 @@ const SettingsPage = () => {
                   Require tip at checkout
                 </span>
               </label>
+            </div>
+
+            {/* ── Operating hours (Phase 18) ─────────────────────── */}
+            <div className="space-y-3 border-t border-orange-100 pt-5">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-slate-800">
+                    Operating hours
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Customers can only order while open. A closing time
+                    earlier than opening runs past midnight; equal times
+                    mean open 24 hours that day.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHoursCleared((v) => !v)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                    hoursCleared
+                      ? "border-orange-400 bg-orange-500 text-white"
+                      : "border-orange-200 text-slate-600 hover:bg-orange-50"
+                  }`}
+                  aria-pressed={hoursCleared}
+                >
+                  Always open (no schedule)
+                </button>
+              </div>
+
+              <div>
+                <label htmlFor="setting-timezone" className={labelClass}>
+                  Timezone
+                </label>
+                <input
+                  id="setting-timezone"
+                  type="text"
+                  list="tz-suggestions"
+                  value={hoursTimezone}
+                  disabled={hoursCleared}
+                  onChange={(event) => {
+                    setHoursTimezone(event.target.value);
+                    setHoursCleared(false);
+                  }}
+                  className={inputClass}
+                  placeholder="Asia/Kolkata"
+                />
+                <datalist id="tz-suggestions">
+                  <option value="Asia/Kolkata" />
+                  <option value="Asia/Dubai" />
+                  <option value="Asia/Singapore" />
+                  <option value="Europe/London" />
+                  <option value="America/New_York" />
+                  <option value="UTC" />
+                </datalist>
+              </div>
+
+              {WEEKDAYS.map(({ key, label }) => {
+                const day = weekly[key];
+                const overnight =
+                  !day.closed &&
+                  day.open !== null &&
+                  day.close !== null &&
+                  day.close < day.open;
+                const fullDay =
+                  !day.closed &&
+                  day.open !== null &&
+                  day.open === day.close;
+                return (
+                  <div
+                    key={key}
+                    className="flex flex-wrap items-center gap-3 rounded-xl border border-orange-100 bg-orange-50/50 p-3"
+                  >
+                    <span className="w-24 text-sm font-semibold text-slate-700">
+                      {label}
+                    </span>
+                    <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={day.closed}
+                        disabled={hoursCleared}
+                        onChange={(event) =>
+                          setWeekly((prev) => ({
+                            ...prev,
+                            [key]: { ...prev[key], closed: event.target.checked },
+                          }))
+                        }
+                        className={checkboxClass}
+                        aria-label={`${label} closed`}
+                      />
+                      Closed
+                    </label>
+                    <input
+                      type="time"
+                      aria-label={`${label} opening time`}
+                      disabled={hoursCleared || day.closed}
+                      value={day.open ?? ""}
+                      onChange={(event) =>
+                        setWeekly((prev) => ({
+                          ...prev,
+                          [key]: { ...prev[key], open: event.target.value || null },
+                        }))
+                      }
+                      className="rounded-lg border border-orange-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-orange-400 disabled:opacity-40"
+                    />
+                    <span className="text-xs text-slate-400">to</span>
+                    <input
+                      type="time"
+                      aria-label={`${label} closing time`}
+                      disabled={hoursCleared || day.closed}
+                      value={day.close ?? ""}
+                      onChange={(event) =>
+                        setWeekly((prev) => ({
+                          ...prev,
+                          [key]: { ...prev[key], close: event.target.value || null },
+                        }))
+                      }
+                      className="rounded-lg border border-orange-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-orange-400 disabled:opacity-40"
+                    />
+                    {overnight && (
+                      <span className="text-xs font-medium text-orange-600">
+                        Runs past midnight
+                      </span>
+                    )}
+                    {fullDay && (
+                      <span className="text-xs font-medium text-orange-600">
+                        Open 24 hours
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+              {hoursCleared && (
+                <p className="text-xs text-slate-500">
+                  No schedule — customers can order at any time.
+                </p>
+              )}
             </div>
 
             {settingsError && (

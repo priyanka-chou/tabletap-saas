@@ -21,6 +21,8 @@ type CartSummaryProps = {
   onClear: () => void;
   onPlaceOrder?: () => void;
   placingOrder?: boolean;
+  /** Phase 18: disable ordering while the restaurant is closed (UX hint). */
+  orderDisabled?: boolean;
   tableNumber?: string;
   /** Restaurant tax rate as a fraction (0.05 = 5%); labels the tax row. */
   taxRate?: number;
@@ -37,6 +39,7 @@ const CartSummary = ({
   onClear,
   onPlaceOrder,
   placingOrder = false,
+  orderDisabled = false,
   tableNumber,
   taxRate,
 }: CartSummaryProps) => {
@@ -185,12 +188,14 @@ const CartSummary = ({
 
         <button
           type="button"
-          disabled={itemCount === 0 || placingOrder}
+          disabled={itemCount === 0 || placingOrder || orderDisabled}
           onClick={onPlaceOrder}
           className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-3 text-sm font-extrabold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-300 disabled:cursor-not-allowed disabled:bg-orange-200 disabled:text-white/80 disabled:shadow-none"
         >
           {placingOrder ? (
             "Placing Order..."
+          ) : orderDisabled ? (
+            "Closed — ordering unavailable"
           ) : (
             <>
               Place Order

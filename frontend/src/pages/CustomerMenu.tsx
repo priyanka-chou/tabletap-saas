@@ -247,8 +247,36 @@ const CustomerMenu = () => {
   const tax = Math.round(subtotal * taxRate);
   const total = subtotal + tax;
 
+  // Phase 18: server-evaluated open state (UX hint only — the public
+  // order endpoint re-checks authoritatively and returns
+  // RESTAURANT_CLOSED if the restaurant closes mid-session).
+  const restaurantTimezone =
+    restaurant?.operatingHours?.timezone ?? "Asia/Kolkata";
+  const isClosedNow = restaurant?.isOpenNow === false;
+  const formatLocalInstant = (iso: string | null | undefined): string =>
+    iso
+      ? new Intl.DateTimeFormat("en-US", {
+          timeZone: restaurantTimezone,
+          weekday: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }).format(new Date(iso))
+      : "";
+  const closedBannerText = isClosedNow
+    ? `Closed${restaurant?.nextOpeningTime ? ` — Opens ${formatLocalInstant(restaurant.nextOpeningTime)}` : ""}`
+    : null;
+
   const handlePlaceOrder = async () => {
     if (!token || itemCount === 0) return;
+    if (isClosedNow) {
+      setOrderError(
+        closedBannerText
+          ? `This restaurant is closed right now. ${closedBannerText.replace("Closed — Opens", "It opens")}.`
+          : "This restaurant is currently closed.",
+      );
+      return;
+    }
     setPlacingOrder(true);
     setOrderError("");
     try {
@@ -303,6 +331,37 @@ const CustomerMenu = () => {
       />
 
       <main className="mx-auto max-w-7xl px-4 pb-32 pt-6 sm:px-6 sm:pt-8 lg:px-8 lg:pb-12">
+        {!loading && restaurant && (
+          <div
+            role="status"
+            className={`mb-5 rounded-2xl border px-4 py-3 text-sm font-semibold ${
+              isClosedNow
+                ? "border-red-200 bg-red-50 text-red-700"
+                : "border-emerald-200 bg-emerald-50 text-emerald-700"
+            }`}
+          >
+            {isClosedNow ? (
+              <span>{closedBannerText}</span>
+            ) : restaurant.operatingHours === null ? (
+              <span>Open now</span>
+            ) : restaurant.todayHours &&
+              restaurant.todayHours.open !== null &&
+              restaurant.todayHours.open === restaurant.todayHours.close ? (
+              <span>Open 24 hours today</span>
+            ) : (
+              <span>
+                Open now
+                {restaurant.closesAt
+                  ? ` · Closes ${formatLocalInstant(restaurant.closesAt)}`
+                  : ""}
+                {restaurant.todayHours?.open && restaurant.todayHours?.close
+                  ? ` · Today ${restaurant.todayHours.open}–${restaurant.todayHours.close}`
+                  : ""}
+              </span>
+            )}
+          </div>
+        )}
+
         {loading ? (
           <div className="flex flex-col items-center justify-center py-20">
             <Loader2 className="h-8 w-8 animate-spin text-orange-500" />
@@ -418,6 +477,7 @@ const CustomerMenu = () => {
                   onClear={clearCart}
                   onPlaceOrder={handlePlaceOrder}
                   placingOrder={placingOrder}
+                  orderDisabled={isClosedNow}
                   tableNumber={tableNumber != null ? String(tableNumber) : undefined}
                   taxRate={taxRate}
                 />
@@ -460,6 +520,7 @@ const CustomerMenu = () => {
                 void handlePlaceOrder();
               }}
               placingOrder={placingOrder}
+              orderDisabled={isClosedNow}
               tableNumber={tableNumber != null ? String(tableNumber) : undefined}
               taxRate={taxRate}
             />
@@ -496,7 +557,7 @@ const CustomerMenu = () => {
             <button
               type="button"
               onClick={handlePlaceOrder}
-              disabled={placingOrder}
+              disabled={placingOrder || isClosedNow}
               className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-orange-500 px-5 py-3 text-sm font-extrabold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600 disabled:opacity-50"
             >
               {placingOrder ? (

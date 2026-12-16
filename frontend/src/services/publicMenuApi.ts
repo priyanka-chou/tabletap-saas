@@ -11,6 +11,12 @@ export interface PublicMenuItem {
   category: string;
 }
 
+export interface PublicDayHours {
+  open: string | null;
+  close: string | null;
+  closed: boolean;
+}
+
 export interface PublicRestaurantInfo {
   id: string;
   name: string;
@@ -19,7 +25,16 @@ export interface PublicRestaurantInfo {
   phone: string | null;
   logoUrl: string | null;
   settings: Record<string, unknown> | null;
-  operatingHours: { open: string | null; close: string | null } | null;
+  /** Normalized weekly schedule (Phase 18); null = always open. */
+  operatingHours: {
+    timezone: string;
+    weekly: Record<string, PublicDayHours>;
+  } | null;
+  /** Server-evaluated open state at fetch time (UX hint; API enforces). */
+  isOpenNow?: boolean;
+  todayHours?: PublicDayHours | null;
+  nextOpeningTime?: string | null;
+  closesAt?: string | null;
 }
 
 export interface PublicMenuResponse {

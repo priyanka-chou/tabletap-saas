@@ -10,9 +10,18 @@ export interface RestaurantSettings {
   [key: string]: unknown;
 }
 
-export interface OperatingHours {
+export type WeekdayKey = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export interface DaySchedule {
   open: string | null;
   close: string | null;
+  closed: boolean;
+}
+
+/** Canonical weekly schedule (Phase 18), normalized by the backend. */
+export interface OperatingHours {
+  timezone: string;
+  weekly: Record<WeekdayKey, DaySchedule>;
 }
 
 export interface SettingsView {
@@ -22,7 +31,8 @@ export interface SettingsView {
 
 export interface UpdateSettingsInput {
   settings: RestaurantSettings;
-  operatingHours?: OperatingHours;
+  /** Omit to leave unchanged; null clears the schedule (always open). */
+  operatingHours?: OperatingHours | null;
 }
 
 interface SuccessEnvelope<T = unknown> {
