@@ -138,6 +138,8 @@ model Restaurant {
   ownerId        String   @unique
   name           String
   slug           String   @unique
+  // Free-text restaurant description shown on the public menu (Phase 20).
+  description    String?
   phone          String?
   address        String?
   logoUrl        String?
