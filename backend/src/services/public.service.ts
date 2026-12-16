@@ -44,6 +44,8 @@ export interface PublicMenuItem {
   price: number;
   imageUrl: string;
   category: string;
+  /** Authoritative category id (Phase 19); null for pre-migration rows. */
+  categoryId: string | null;
 }
 
 export interface PublicRestaurantInfo {
@@ -66,8 +68,17 @@ export interface PublicRestaurantInfo {
   closesAt: string | null;
 }
 
+/** Active category in configured order (Phase 19, additive). */
+export interface PublicMenuCategory {
+  id: string;
+  name: string;
+  sortOrder: number;
+}
+
 export interface PublicMenuResponse {
   restaurant: PublicRestaurantInfo;
+  /** Active categories in configured order (Phase 19, additive). */
+  categories: PublicMenuCategory[];
   items: PublicMenuItem[];
 }
 
@@ -178,10 +189,48 @@ async function buildPublicMenuResponse(
   // menu lookups, which both funnel through this builder.
   await assertRestaurantAcceptingPublic(restaurant);
 
-  const items = await prisma.menuItem.findMany({
-    where: { restaurantId: restaurant.id, available: true },
-    orderBy: { category: "asc" },
-  });
+  const [rawItems, allCategories] = await Promise.all([
+    prisma.menuItem.findMany({
+      where: { restaurantId: restaurant.id, available: true },
+      orderBy: { category: "asc" },
+    }),
+    prisma.menuCategory.findMany({
+      where: { restaurantId: restaurant.id },
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+    }),
+  ]);
+
+  // Phase 19: items in INACTIVE categories are hidden from customers.
+  // Legacy rows without a categoryId resolve by name: an item whose
+  // legacy name belongs to an inactive category is likewise hidden;
+  // unmatched legacy names stay visible (appended after known groups).
+  const activeById = new Map(
+    allCategories.filter((c) => c.active).map((c) => [c.id, c]),
+  );
+  const inactiveNames = new Set(
+    allCategories.filter((c) => !c.active).map((c) => c.name.toLowerCase()),
+  );
+  const sortOrderById = new Map(allCategories.map((c) => [c.id, c.sortOrder]));
+  const sortOrderByName = new Map(
+    allCategories.map((c) => [c.name.toLowerCase(), c.sortOrder]),
+  );
+  const items = rawItems
+    .filter((item) => {
+      if (item.categoryId) return activeById.has(item.categoryId);
+      return !inactiveNames.has(item.category.toLowerCase());
+    })
+    .sort((a, b) => {
+      const rank = (item: (typeof rawItems)[number]) =>
+        item.categoryId
+          ? (sortOrderById.get(item.categoryId) ?? Number.MAX_SAFE_INTEGER)
+          : (sortOrderByName.get(item.category.toLowerCase()) ??
+            Number.MAX_SAFE_INTEGER);
+      return (
+        rank(a) - rank(b) ||
+        a.category.localeCompare(b.category) ||
+        a.name.localeCompare(b.name)
+      );
+    });
 
   // Phase 18: evaluate the (normalized) schedule once at response time.
   // Legacy {open,close} blobs normalize to the weekly shape on read;
@@ -214,6 +263,9 @@ async function buildPublicMenuResponse(
 
   return {
     restaurant: info,
+    categories: allCategories
+      .filter((c) => c.active)
+      .map((c) => ({ id: c.id, name: c.name, sortOrder: c.sortOrder })),
     items: items.map((item) => ({
       id: item.id,
       name: item.name,
@@ -221,6 +273,7 @@ async function buildPublicMenuResponse(
       price: item.price,
       imageUrl: item.imageUrl,
       category: item.category,
+      categoryId: item.categoryId,
     })),
   };
 }

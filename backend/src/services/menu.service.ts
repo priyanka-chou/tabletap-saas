@@ -21,6 +21,7 @@ import {
   type UpdateMenuItemData,
 } from "../repositories/menu.repository.js";
 import { AppError } from "../error/AppError.js";
+import { resolveCategoryForItem } from "./menuCategories.service.js";
 import {
   assertWithinPlanLimit,
   withPlanLimitLock,
@@ -92,7 +93,19 @@ export async function createMenuItem(
   // image, so no orphan file remains.
   return withPlanLimitLock(restaurantId, async (tx) => {
     await assertWithinPlanLimit(tx, restaurantId, "menuItems");
-    return menuRepository.create(restaurantId, data, tx);
+    // Phase 19: resolve the category authoritatively (id preferred,
+    // legacy name fallback), scoped to this restaurant, inside the same
+    // transaction as the limit check + insert.
+    const category = await resolveCategoryForItem(
+      restaurantId,
+      { categoryId: data.categoryId, categoryName: data.category },
+      tx,
+    );
+    return menuRepository.create(
+      restaurantId,
+      { ...data, categoryId: category.id, category: category.name },
+      tx,
+    );
   });
 }
 
@@ -135,7 +148,28 @@ export async function updateMenuItem(
     throw new AppError("Menu item not found", 404);
   }
 
-  const updated = await menuRepository.update(restaurantId, id, data);
+  // Phase 19: when the category is being changed (by id or legacy name),
+  // resolve it authoritatively and sync the legacy name string. The
+  // update-many input takes the relation connect form, not the raw FK.
+  const updateData: UpdateMenuItemData = { ...data };
+  const requestedCategoryId = (
+    data as { categoryId?: unknown }
+  ).categoryId;
+  if (requestedCategoryId !== undefined || data.category !== undefined) {
+    const category = await resolveCategoryForItem(restaurantId, {
+      categoryId:
+        typeof requestedCategoryId === "string"
+          ? requestedCategoryId
+          : undefined,
+      categoryName:
+        typeof data.category === "string" ? data.category : undefined,
+    });
+    delete (updateData as { categoryId?: unknown }).categoryId;
+    updateData.categoryRef = { connect: { id: category.id } };
+    updateData.category = category.name;
+  }
+
+  const updated = await menuRepository.update(restaurantId, id, updateData);
 
   // A replaced image leaves the previous upload orphaned — remove it.
   if (data.imageUrl && data.imageUrl !== item.imageUrl) {

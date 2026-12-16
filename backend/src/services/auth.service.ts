@@ -17,6 +17,7 @@ import { generateOtp } from "../utils/generateOtp.js";
 import { generateToken, getAuthCookieOptions } from "../utils/generateToken.js";
 import { AppError } from "../error/AppError.js";
 import { disconnectUserSockets } from "../socket.js";
+import { MENU_CATEGORIES } from "../validations/menu.validation.js";
 import { staffRepository } from "../repositories/staff.repository.js";
 import { mapStaffRole, type StaffRoleKey } from "../types/auth-user.js";
 
@@ -357,6 +358,18 @@ export async function verifyOtp(email: string, otp: string): Promise<void> {
           startsAt: now,
           endsAt,
         },
+      });
+
+      // Phase 19: seed the four legacy default categories so a brand-new
+      // restaurant starts with the familiar menu structure (owners can
+      // rename/reorder/deactivate freely afterwards).
+      await tx.menuCategory.createMany({
+        data: MENU_CATEGORIES.map((name, i) => ({
+          restaurantId: restaurant.id,
+          name,
+          sortOrder: i,
+          active: true,
+        })),
       });
 
       await tx.pendingUser.delete({ where: { id: pending.id } });

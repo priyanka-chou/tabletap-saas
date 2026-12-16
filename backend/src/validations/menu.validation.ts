@@ -31,7 +31,12 @@ export const MENU_CATEGORIES = [
   "Desserts",
 ] as const;
 
-export type MenuCategory = (typeof MENU_CATEGORIES)[number];
+/**
+ * @deprecated Phase 19: categories are dynamic per-restaurant records.
+ * Kept as a string alias for import compatibility; new code should use
+ * category ids (see services/menuCategories.service.ts).
+ */
+export type MenuCategory = string;
 
 // ─── Field coercion helpers ──────────────────────────────────────────────
 
@@ -131,17 +136,22 @@ function coerceAvailable(raw: unknown): boolean {
   throw new ValidationError('available must be a boolean or the string "true" / "false"');
 }
 
-function coerceCategory(
-  raw: unknown,
-  required: boolean,
-): MenuCategory {
-  const value = coerceString(raw, "category", required);
-  if (!(MENU_CATEGORIES as readonly string[]).includes(value)) {
-    throw new ValidationError(
-      `category must be one of: ${MENU_CATEGORIES.join(", ")}`,
-    );
+/**
+ * Phase 19: categories are dynamic restaurant-owned records. The legacy
+ * `category` NAME is still accepted on writes (resolved server-side to a
+ * categoryId by the service), but it is no longer restricted to the old
+ * hard-coded allowlist.
+ */
+function coerceCategory(raw: unknown, required: boolean): string {
+  return coerceString(raw, "category", required);
+}
+
+function coerceCategoryId(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw new ValidationError("categoryId must be a non-empty string when provided");
   }
-  return value as MenuCategory;
+  return raw.trim();
 }
 
 /**
@@ -163,7 +173,8 @@ function coerceCategory(
 export function validateCreateMenuItem(body: unknown): {
   name: string;
   description: string;
-  category: MenuCategory;
+  category: string;
+  categoryId?: string;
   price: number;
   available: boolean;
   imageUrl: string;
@@ -181,8 +192,14 @@ export function validateCreateMenuItem(body: unknown): {
   const description =
     raw.description !== undefined ? coerceString(raw.description, "description", false) : "";
 
-  // --- category (required, must be a known value) ---
-  const category = coerceCategory(raw.category, true);
+  // --- category: categoryId preferred; legacy name required only when
+  // no categoryId is supplied (the service resolves/validates both). ---
+  const categoryId = coerceCategoryId(raw.categoryId);
+  const category = categoryId
+    ? typeof raw.category === "string"
+      ? raw.category.trim()
+      : ""
+    : coerceCategory(raw.category, true);
 
   // --- price (required, number >= 0) ---
   const price = coercePrice(raw.price, true);
@@ -195,7 +212,15 @@ export function validateCreateMenuItem(body: unknown): {
   const imageUrl =
     raw.imageUrl !== undefined ? coerceString(raw.imageUrl, "imageUrl", false) : "";
 
-  return { name, description, category, price, available, imageUrl };
+  return {
+    name,
+    description,
+    category,
+    ...(categoryId ? { categoryId } : {}),
+    price,
+    available,
+    imageUrl,
+  };
 }
 
 // ─── update ──────────────────────────────────────────────────────────────
@@ -214,7 +239,8 @@ export function validateCreateMenuItem(body: unknown): {
 export function validateUpdateMenuItem(body: unknown): {
   name?: string;
   description?: string;
-  category?: MenuCategory;
+  category?: string;
+  categoryId?: string;
   price?: number;
   available?: boolean;
   imageUrl?: string;
@@ -227,7 +253,8 @@ export function validateUpdateMenuItem(body: unknown): {
   const result: {
     name?: string;
     description?: string;
-    category?: MenuCategory;
+    category?: string;
+    categoryId?: string;
     price?: number;
     available?: boolean;
     imageUrl?: string;
@@ -243,6 +270,10 @@ export function validateUpdateMenuItem(body: unknown): {
 
   if (raw.category !== undefined) {
     result.category = coerceCategory(raw.category, true);
+  }
+
+  if (raw.categoryId !== undefined) {
+    result.categoryId = coerceCategoryId(raw.categoryId);
   }
 
   if (raw.price !== undefined) {

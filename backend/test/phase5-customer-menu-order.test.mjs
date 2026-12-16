@@ -144,7 +144,7 @@ test("1a. valid QR token loads correct restaurant + table; unavailable items hid
   for (const item of res.json.data.items) {
     assert.deepEqual(
       Object.keys(item).sort(),
-      ["category", "description", "id", "imageUrl", "name", "price"],
+      ["category", "categoryId", "description", "id", "imageUrl", "name", "price"],
       `public item keys must be the whitelist only: ${Object.keys(item)}`,
     );
   }

@@ -14,6 +14,13 @@ import {
 import { authenticate } from "../middlewares/authenticate.js";
 import { requireRole } from "../middlewares/requireRole.js";
 import {
+  createMenuCategoryHandler,
+  deleteMenuCategoryHandler,
+  listMenuCategoriesHandler,
+  reorderMenuCategoriesHandler,
+  updateMenuCategoryHandler,
+} from "../controllers/menuCategories.controller.js";
+import {
   hasValidImageSignature,
   validatedImageExtension,
 } from "../utils/uploadValidation.js";
@@ -100,6 +107,46 @@ function verifyUploadedImageSignature(
 // Every route is guarded by `authenticate`. The controller resolves the
 // caller's restaurant from req.user.id via restaurantRepository, so
 // restaurantId is never trusted from the request body.
+
+// ── Dynamic categories (Phase 19) ─────────────────────────────────────────
+// Registered before the item routes; literal segments (categories,
+// categories/reorder) never collide with /:id item routes.
+const categoryManageRoles = requireRole("OWNER", "MANAGER");
+
+// GET /api/menu/categories — any authenticated principal of the restaurant
+router.get("/categories", authenticate, listMenuCategoriesHandler);
+
+// POST /api/menu/categories/reorder — must precede PATCH/DELETE /categories/:id
+router.post(
+  "/categories/reorder",
+  authenticate,
+  categoryManageRoles,
+  reorderMenuCategoriesHandler,
+);
+
+// POST /api/menu/categories
+router.post(
+  "/categories",
+  authenticate,
+  categoryManageRoles,
+  createMenuCategoryHandler,
+);
+
+// PATCH /api/menu/categories/:id
+router.patch(
+  "/categories/:id",
+  authenticate,
+  categoryManageRoles,
+  updateMenuCategoryHandler,
+);
+
+// DELETE /api/menu/categories/:id
+router.delete(
+  "/categories/:id",
+  authenticate,
+  categoryManageRoles,
+  deleteMenuCategoryHandler,
+);
 
 // GET /api/menu
 router.get("/", authenticate, getMenuItemsHandler);

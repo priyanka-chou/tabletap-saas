@@ -156,6 +156,7 @@ model Restaurant {
   owner              User                @relation(fields: [ownerId], references: [id])
   subscription       Subscription?
   menuItems          MenuItem[]
+  menuCategories     MenuCategory[]
   tables             Table[]
   orders             Order[]
   staff              Staff[]
@@ -231,17 +232,51 @@ model MenuItem {
   restaurantId String
   name         String
   description  String   @default("")
+  // Legacy category NAME (Phase 19 transition): kept in sync with the
+  // referenced MenuCategory.name by the service layer while both fields
+  // exist. Dropping this column is a separate, later migration.
   category     String
+  // Authoritative category relationship (Phase 19). Nullable during the
+  // transition so pre-migration rows stay readable; ON DELETE RESTRICT
+  // means a category in use can never vanish under its items.
+  categoryId   String?
   price        Int
   imageUrl     String   @default("")
   available    Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  restaurant  Restaurant    @relation(fields: [restaurantId], references: [id])
+  categoryRef MenuCategory? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
 
   @@index([restaurantId])
+  @@index([categoryId])
   @@map("menu_items")
+}
+
+// Dynamic, restaurant-owned menu categories (Phase 19). Replaces the
+// formerly hard-coded category allowlist; names are unique per
+// restaurant (case-insensitive uniqueness is also enforced in the
+// service layer, since the DB unique is case-sensitive).
+model MenuCategory {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  sortOrder    Int      @default(0)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Categories are owned children of the restaurant: deleting a
+  // restaurant cascades to its categories. Items referencing a category
+  // still RESTRICT category deletion (above), so items can never be
+  // cascade-deleted by deleting their category.
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  items      MenuItem[]
+
+  @@unique([restaurantId, name])
+  @@index([restaurantId])
+  @@map("menu_categories")
 }
 
 // ─── Table ────────────────────────────────────────────────────────────────

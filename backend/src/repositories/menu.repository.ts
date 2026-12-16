@@ -19,12 +19,14 @@ export interface CreateMenuItemData {
   name: string;
   description?: string;
   category: string;
+  /** Authoritative category link (Phase 19); `category` is its synced name. */
+  categoryId?: string | null;
   price: number;
   imageUrl?: string;
   available?: boolean;
 }
 
-export type UpdateMenuItemData = Prisma.MenuItemUpdateManyMutationInput;
+export type UpdateMenuItemData = Prisma.MenuItemUpdateInput;
 
 export interface MenuItemRepository {
   findManyByRestaurantId(restaurantId: string): Promise<MenuItem[]>;

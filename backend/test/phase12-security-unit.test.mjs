@@ -54,6 +54,7 @@ const originals = {
   subscriptionFindUnique: prisma.subscription.findUnique,
   userFindUnique: prisma.user.findUnique,
   menuItemFindMany: prisma.menuItem.findMany,
+  menuCategoryFindMany: prisma.menuCategory.findMany,
 };
 
 afterEach(() => {
@@ -62,6 +63,7 @@ afterEach(() => {
   prisma.subscription.findUnique = originals.subscriptionFindUnique;
   prisma.user.findUnique = originals.userFindUnique;
   prisma.menuItem.findMany = originals.menuItemFindMany;
+  prisma.menuCategory.findMany = originals.menuCategoryFindMany;
   for (const key of ["CORS_ORIGIN", "NODE_ENV", "JWT_SECRET", "ADMIN_EMAIL"]) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
@@ -258,6 +260,7 @@ function stubPublicSurface({ restaurant, subscription, ownerEmail }) {
     restaurant,
   });
   prisma.subscription.findUnique = async () => subscription;
+  prisma.menuCategory.findMany = async () => [];
   prisma.user.findUnique = async () => ({ email: ownerEmail });
   prisma.menuItem.findMany = async () => [];
 }
