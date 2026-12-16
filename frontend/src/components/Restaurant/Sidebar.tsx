@@ -54,6 +54,8 @@ type SidebarContentProps = {
   onNavigate?: () => void;
   onClose?: () => void;
   pendingOrdersCount?: number;
+  /** Restaurant name from the shared auth user (kept fresh on rename). */
+  restaurantName?: string;
 };
 
 function SidebarContent({
@@ -64,6 +66,7 @@ function SidebarContent({
   onNavigate,
   onClose,
   pendingOrdersCount = 0,
+  restaurantName,
 }: SidebarContentProps) {
   const navigate = useNavigate();
   const toggleLabel = isTabletExpanded ? "Collapse sidebar" : "Expand sidebar";
@@ -115,7 +118,7 @@ function SidebarContent({
           {restaurant?.logoUrl ? (
             <RestaurantLogo
               size="sm"
-              name={restaurant?.name ?? "Restaurant"}
+              name={restaurantName || restaurant?.name || "Restaurant"}
               logoUrl={restaurant?.logoUrl}
             />
           ) : (
@@ -237,6 +240,8 @@ type SidebarProps = {
   isTabletExpanded: boolean;
   onToggleTabletExpand: () => void;
   pendingOrdersCount: number;
+  /** Shared auth-user restaurant name so branding follows profile edits. */
+  restaurantName?: string;
 };
 
 const Sidebar = ({
@@ -245,10 +250,14 @@ const Sidebar = ({
   isTabletExpanded,
   onToggleTabletExpand,
   pendingOrdersCount,
+  restaurantName,
 }: SidebarProps) => (
   <>
     <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 border-r border-orange-100 bg-white lg:block">
-      <SidebarContent pendingOrdersCount={pendingOrdersCount} />
+      <SidebarContent
+        pendingOrdersCount={pendingOrdersCount}
+        restaurantName={restaurantName}
+      />
     </aside>
 
     <aside
@@ -262,6 +271,7 @@ const Sidebar = ({
   isTabletExpanded={isTabletExpanded}
   onToggleTabletExpand={onToggleTabletExpand}
   pendingOrdersCount={pendingOrdersCount}
+  restaurantName={restaurantName}
 />
     </aside>
 
@@ -287,6 +297,7 @@ const Sidebar = ({
   onNavigate={onClose}
   onClose={onClose}
   pendingOrdersCount={pendingOrdersCount}
+  restaurantName={restaurantName}
 />
       </aside>
     </div>

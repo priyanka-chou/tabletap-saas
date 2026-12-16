@@ -71,7 +71,7 @@ const RestaurantLayout = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isTabletExpanded, setIsTabletExpanded] = useState(false);
   const [newOrder, setNewOrder] = useState<Order | null>(null);
-  const { user, isLoading } = useAuthUser();
+  const { user, isLoading, refreshUser } = useAuthUser();
   const [orderStatuses, setOrderStatuses] = useState<
   Record<string, OrderStatus>
 >({});
@@ -165,6 +165,7 @@ const pendingOrdersCount = Object.values(orderStatuses).filter(
     setIsTabletExpanded((expanded) => !expanded)
   }
   pendingOrdersCount={pendingOrdersCount}
+  restaurantName={user?.restaurantName}
 />
 
       <div>
@@ -176,7 +177,7 @@ const pendingOrdersCount = Object.values(orderStatuses).filter(
         />
 
         <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-          <Outlet />
+          <Outlet context={{ user, refreshUser }} />
         </main>
       </div>
 

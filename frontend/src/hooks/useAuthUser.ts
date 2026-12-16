@@ -20,6 +20,8 @@ import { getMe, type AuthUser } from "../services/authApi";
 export type UseAuthUserResult = {
   user: AuthUser | null;
   isLoading: boolean;
+  /** Re-fetches GET /auth/me so layout chrome reflects profile updates. */
+  refreshUser: () => Promise<void>;
 };
 
 const useAuthUser = (): UseAuthUserResult => {
@@ -51,7 +53,7 @@ const useAuthUser = (): UseAuthUserResult => {
     fetchUser();
   }, [fetchUser]);
 
-  return { user, isLoading };
+  return { user, isLoading, refreshUser: fetchUser };
 };
 
 export default useAuthUser;

@@ -18,6 +18,7 @@ import {
 import DashboardPanel from "../components/Restaurant/DashboardPanel";
 import RestaurantLogo from "../components/Restaurant/RestaurantLogo";
 import Toast from "../components/ui/Toast";
+import { useOutletContext } from "react-router-dom";
 import {
   getRestaurant,
   updateRestaurant,
@@ -59,6 +60,12 @@ type ToastState = { message: string; type: "success" | "error" } | null;
  */
 
 const ProfilePage = () => {
+  // Provided by RestaurantLayout: re-fetch the shared auth user after a
+  // successful profile save so the header/navbar name updates immediately.
+  const { refreshUser } = useOutletContext<{
+    refreshUser?: () => Promise<void>;
+  } | null>() ?? {};
+
   const [form, setForm] = useState<ProfileForm>({
     name: "",
     phone: "",
@@ -114,12 +121,16 @@ const ProfilePage = () => {
     setSaving(true);
     setPageError("");
     try {
-      await updateRestaurant({
+      const updated = await updateRestaurant({
         name: form.name.trim() || undefined,
         phone: form.phone.trim() || null,
         address: form.address.trim() || null,
         description: form.description.trim() || null,
       });
+      // Only the name is mirrored locally; other fields keep their edited
+      // values, and the shared auth user is refreshed from the backend.
+      setForm((prev) => ({ ...prev, name: updated.name }));
+      await refreshUser?.();
       setSaved(true);
       showToast("Profile updated successfully.", "success");
       window.setTimeout(() => setSaved(false), 2000);

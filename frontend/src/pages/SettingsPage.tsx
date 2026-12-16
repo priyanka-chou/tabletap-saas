@@ -28,7 +28,7 @@ import {
   type RestaurantSettings,
   type WeekdayKey,
 } from "../services/settingsApi";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, Link, useOutletContext } from "react-router-dom";
 
 // ── Types ────────────────────────────────────────────────────────────────
 
@@ -69,6 +69,11 @@ const defaultDay = (): DaySchedule => ({
 
 const SettingsPage = () => {
   const navigate = useNavigate();
+  // Provided by RestaurantLayout so a saved rename updates the header and
+  // every other piece of chrome reading the shared auth user.
+  const { refreshUser } = useOutletContext<{
+    refreshUser?: () => Promise<void>;
+  } | null>() ?? {};
 
   const [settings, setSettings] = useState<SettingsForm>({
     currency: "INR",
@@ -191,11 +196,15 @@ const SettingsPage = () => {
     setInfoSaving(true);
     setInfoError("");
     try {
-      await updateRestaurant({
+      const updated = await updateRestaurant({
         name: info.restaurantName.trim() || undefined,
         phone: info.phone.trim() || null,
         address: info.address.trim() || null,
       });
+      // Keep the form and the shared layout chrome (header/account area)
+      // in sync with the backend's saved record.
+      setInfo((prev) => ({ ...prev, restaurantName: updated.name }));
+      await refreshUser?.();
       setInfoSaved(true);
       window.setTimeout(() => setInfoSaved(false), 2000);
     } catch (err) {
