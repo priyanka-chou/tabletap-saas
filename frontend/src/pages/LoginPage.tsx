@@ -2,7 +2,6 @@ import { useState, type FormEvent } from "react";
 import {
   AlertCircle,
   ArrowRight,
-  Building2,
   Eye,
   EyeOff,
   Loader2,
@@ -13,7 +12,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AuthLayout } from "../components/auth";
 import Toast from "../components/ui/Toast";
 import { clearSelectedPlan, loadSelectedPlan } from "../utils/planSession";
-import { login as authLogin, staffLogin as authStaffLogin } from "../services/authApi";
+import { login as authLogin } from "../services/authApi";
 
 const inputClassName =
   "w-full rounded-xl border border-orange-100 bg-white py-3 pl-11 pr-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-orange-400 focus:ring-2 focus:ring-orange-100";
@@ -31,8 +30,6 @@ const LoginPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [showPassword, setShowPassword] = useState(false);
-  // Phase 17: owner vs staff login mode (same page/session flow).
-  const [mode, setMode] = useState<"owner" | "staff">("owner");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [toast, setToast] = useState<ToastState>(null);
@@ -88,23 +85,12 @@ const LoginPage = () => {
       return;
     }
 
-    const restaurantSlug = String(form.get("restaurantSlug") ?? "").trim();
-    if (mode === "staff" && !restaurantSlug) {
-      setErrorMessage("Please enter your restaurant slug.");
-      showToast({ type: "error", message: "Please enter your restaurant slug." });
-      return;
-    }
-
     setErrorMessage("");
     setIsLoading(true);
     try {
-      if (mode === "staff") {
-        // POST /api/auth/staff/login — slug-scoped staff credentials.
-        await authStaffLogin(restaurantSlug, email, password);
-      } else {
-        // Calls POST /api/auth/login — stores the real JWT on success.
-        await authLogin(email, password);
-      }
+      // Calls POST /api/auth/login (owner login) — stores the real JWT
+      // on success via the shared authSession flow.
+      await authLogin(email, password);
       handleSuccess();
     } catch (err: unknown) {
       const message =
@@ -144,56 +130,7 @@ const LoginPage = () => {
       )}
 
       <div className="mx-auto max-w-md">
-        <div
-          className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-orange-50 p-1"
-          role="tablist"
-          aria-label="Login type"
-        >
-          {(["owner", "staff"] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              role="tab"
-              aria-selected={mode === m}
-              onClick={() => {
-                setMode(m);
-                setErrorMessage("");
-              }}
-              className={`rounded-lg px-3 py-2 text-sm font-bold capitalize transition ${
-                mode === m
-                  ? "bg-white text-orange-600 shadow-sm"
-                  : "text-slate-500 hover:text-slate-700"
-              }`}
-            >
-              {m === "owner" ? "Owner" : "Staff"}
-            </button>
-          ))}
-        </div>
-
         <form onSubmit={handleSubmit} noValidate className="space-y-5">
-          {mode === "staff" && (
-            <div>
-              <label
-                htmlFor="restaurantSlug"
-                className="block text-sm font-semibold text-slate-700"
-              >
-                Restaurant slug
-              </label>
-              <div className="relative mt-2">
-                <Building2 className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" />
-                <input
-                  id="restaurantSlug"
-                  name="restaurantSlug"
-                  type="text"
-                  autoComplete="organization"
-                  required
-                  placeholder="your-restaurant"
-                  className={inputClassName}
-                />
-              </div>
-            </div>
-          )}
-
           <div>
             <label
               htmlFor="email"
@@ -223,14 +160,12 @@ const LoginPage = () => {
               >
                 Password
               </label>
-              {mode === "owner" && (
-                <Link
-                  to="/forgot-password"
-                  className="text-sm font-semibold text-orange-600 transition hover:text-orange-700"
-                >
-                  Forgot Password?
-                </Link>
-              )}
+              <Link
+                to="/forgot-password"
+                className="text-sm font-semibold text-orange-600 transition hover:text-orange-700"
+              >
+                Forgot Password?
+              </Link>
             </div>
 
             <div className="relative mt-2">
