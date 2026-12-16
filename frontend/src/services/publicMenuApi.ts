@@ -9,6 +9,8 @@ export interface PublicMenuItem {
   price: number;
   imageUrl: string;
   category: string;
+  /** Authoritative category id (Phase 19); null on legacy rows. */
+  categoryId: string | null;
 }
 
 export interface PublicDayHours {
@@ -39,6 +41,8 @@ export interface PublicRestaurantInfo {
 
 export interface PublicMenuResponse {
   restaurant: PublicRestaurantInfo;
+  /** Active categories in configured order (Phase 19). */
+  categories: { id: string; name: string; sortOrder: number }[];
   items: PublicMenuItem[];
 }
 

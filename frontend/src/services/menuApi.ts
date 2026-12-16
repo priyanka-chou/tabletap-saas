@@ -2,13 +2,28 @@ import api from "./api";
 
 // ── Types ────────────────────────────────────────────────────────────────
 
-export type MenuCategory = "Starters" | "Main Course" | "Drinks" | "Desserts";
+/**
+ * Category name (Phase 19). Categories are dynamic per-restaurant records;
+ * this alias is kept for import compatibility — new code uses ids.
+ */
+export type MenuCategory = string;
+
+/** A dynamic restaurant menu category (Phase 19). */
+export interface MenuCategoryRecord {
+  id: string;
+  name: string;
+  sortOrder: number;
+  active: boolean;
+  itemCount: number;
+}
 
 export interface MenuItem {
   id: string;
   name: string;
   description: string;
   category: MenuCategory;
+  /** Authoritative category id (Phase 19); null on pre-migration rows. */
+  categoryId: string | null;
   price: number;
   imageUrl: string;
   available: boolean;
@@ -19,6 +34,8 @@ export interface CreateMenuItemInput {
   name: string;
   description?: string;
   category?: MenuCategory;
+  /** Preferred: authoritative category id (Phase 19). */
+  categoryId?: string;
   price: number;
   available?: boolean;
   /** Optional image file (multipart). */
@@ -32,6 +49,7 @@ export interface UpdateMenuItemInput {
   name?: string;
   description?: string;
   category?: MenuCategory;
+  categoryId?: string;
   price?: number;
   available?: boolean;
   /** Optional image file (multipart). */
@@ -99,6 +117,7 @@ function toFormData(payload: CreateMenuItemInput | UpdateMenuItemInput): FormDat
   if (payload.name !== undefined) form.append("name", payload.name);
   if (payload.description !== undefined) form.append("description", payload.description);
   if (payload.category !== undefined) form.append("category", payload.category);
+  if (payload.categoryId !== undefined) form.append("categoryId", payload.categoryId);
   if (payload.price !== undefined) form.append("price", String(payload.price));
   if (payload.available !== undefined) form.append("available", String(payload.available));
 
@@ -210,6 +229,57 @@ export const deleteMenuItem = async (
  * - 200 → { success, message, data: MenuItem }.
  * - 404 → menu item not found.
  */
+/**
+ * Dynamic categories (Phase 19) — same shared Axios client.
+ * GET is open to every authenticated principal of the restaurant;
+ * mutations are OWNER/MANAGER (enforced server-side).
+ */
+export const getMenuCategories = async (): Promise<MenuCategoryRecord[]> => {
+  const response =
+    await api.get<SuccessEnvelope<MenuCategoryRecord[]>>("/menu/categories");
+  return response.data.data;
+};
+
+export const createMenuCategory = async (
+  name: string,
+): Promise<MenuCategoryRecord> => {
+  const response = await api.post<SuccessEnvelope<MenuCategoryRecord>>(
+    "/menu/categories",
+    { name },
+  );
+  return response.data.data;
+};
+
+export const updateMenuCategory = async (
+  id: string,
+  data: { name?: string; sortOrder?: number; active?: boolean },
+): Promise<MenuCategoryRecord> => {
+  const response = await api.patch<SuccessEnvelope<MenuCategoryRecord>>(
+    `/menu/categories/${id}`,
+    data,
+  );
+  return response.data.data;
+};
+
+export const reorderMenuCategories = async (
+  order: string[],
+): Promise<MenuCategoryRecord[]> => {
+  const response = await api.post<SuccessEnvelope<MenuCategoryRecord[]>>(
+    "/menu/categories/reorder",
+    { order },
+  );
+  return response.data.data;
+};
+
+export const deleteMenuCategory = async (
+  id: string,
+  reassignToCategoryId?: string,
+): Promise<void> => {
+  await api.delete(`/menu/categories/${id}`, {
+    data: reassignToCategoryId ? { reassignToCategoryId } : undefined,
+  });
+};
+
 export const updateMenuItemAvailability = async (
   id: string,
   available: boolean,

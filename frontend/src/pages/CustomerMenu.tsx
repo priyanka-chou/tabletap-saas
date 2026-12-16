@@ -68,12 +68,60 @@ const resolveImageSrc = (url: string | null | undefined): string => {
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-/** Group backend menu items (which carry a `category` string) into the
- *  UI's category-section shape expected by MenuCategoryNav.
+/** Group backend menu items into UI sections.
+ * Phase 19: when the API provides ordered `categories`, sections follow
+ * that order and items match by categoryId first (legacy name string as
+ * fallback). Without categories (older mocks/responses) the previous
+ * name-grouping behaviour is preserved exactly.
  */
 function groupItemsByCategory(
   items: PublicMenuItem[],
+  categories?: { id: string; name: string }[] | null,
 ): MenuCategoryData[] {
+  const toSection = (name: string, categoryItems: PublicMenuItem[]) => ({
+    id: name.toLowerCase().replace(/\s+/g, "-"),
+    name,
+    description: "",
+    icon: Sparkles,
+    items: categoryItems.map((i) => i as unknown as MenuItem),
+  });
+
+  if (categories && categories.length > 0) {
+    const byId = new Map<string, PublicMenuItem[]>();
+    const byName = new Map<string, PublicMenuItem[]>();
+    for (const item of items) {
+      if (item.categoryId) {
+        const list = byId.get(item.categoryId) ?? [];
+        list.push(item);
+        byId.set(item.categoryId, list);
+      } else {
+        const key = (item.category || "Other").toLowerCase();
+        const list = byName.get(key) ?? [];
+        list.push(item);
+        byName.set(key, list);
+      }
+    }
+    const sections: MenuCategoryData[] = [];
+    const consumed = new Set<string>();
+    for (const cat of categories) {
+      const matched = [
+        ...(byId.get(cat.id) ?? []),
+        ...(byName.get(cat.name.toLowerCase()) ?? []),
+      ];
+      consumed.add(cat.name.toLowerCase());
+      if (matched.length > 0) sections.push(toSection(cat.name, matched));
+    }
+    const leftovers = [...byName.entries()]
+      .filter(([name]) => !consumed.has(name))
+      .sort(([a], [b]) => a.localeCompare(b));
+    for (const [name, list] of leftovers) {
+      sections.push(
+        toSection(name === "other" ? "Other" : name, list),
+      );
+    }
+    return sections;
+  }
+
   const map = new Map<string, PublicMenuItem[]>();
   for (const item of items) {
     const cat = item.category || "Other";
@@ -81,13 +129,9 @@ function groupItemsByCategory(
     list.push(item);
     map.set(cat, list);
   }
-  return Array.from(map.entries()).map(([name, categoryItems]) => ({
-    id: name.toLowerCase().replace(/\s+/g, "-"),
-    name,
-    description: "",
-    icon: Sparkles,
-    items: categoryItems.map((i) => i as unknown as MenuItem),
-  }));
+  return Array.from(map.entries()).map(([name, categoryItems]) =>
+    toSection(name, categoryItems),
+  );
 }
 
 // ── Idempotency helper ───────────────────────────────────────────────────
@@ -112,6 +156,9 @@ const CustomerMenu = () => {
   const token = searchParams.get("table") ?? "";
 
   const [restaurant, setRestaurant] = useState<PublicRestaurantInfo | null>(null);
+  const [apiCategories, setApiCategories] = useState<
+    { id: string; name: string; sortOrder: number }[] | null
+  >(null);
   const [items, setItems] = useState<PublicMenuItem[]>([]);
   const [resolvedTableNumber, setResolvedTableNumber] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -164,6 +211,7 @@ const CustomerMenu = () => {
       getPublicMenuByQrToken(token)
         .then((data) => {
           setRestaurant(data.restaurant);
+          setApiCategories(data.categories ?? null);
           setItems(data.items);
           setResolvedTableNumber(data.tableNumber);
         })
@@ -317,8 +365,8 @@ const CustomerMenu = () => {
   };
 
   const menuCategories = useMemo(
-  () => groupItemsByCategory(allItems),
-  [allItems],
+  () => groupItemsByCategory(allItems, apiCategories),
+  [allItems, apiCategories],
 );
 
   return (

@@ -1158,6 +1158,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -1180,10 +1181,17 @@ import {
   updateMenuItem,
   deleteMenuItem,
   updateMenuItemAvailability,
+  getMenuCategories,
+  createMenuCategory,
+  updateMenuCategory,
+  reorderMenuCategories,
+  deleteMenuCategory,
   toMenuApiError,
   type MenuItem,
   type MenuCategory,
+  type MenuCategoryRecord,
 } from "../services/menuApi";
+import { getPrincipalHints, roleAllows } from "../utils/roles";
 
 // ── Config & Types ────────────────────────────────────────────────────────
 
@@ -1221,31 +1229,52 @@ type ModalState =
 type FormState = {
   name: string;
   description: string;
-  category: MenuCategory;
+  categoryId: string;
   price: string;
   imageUrl: string;
   imageFile: File | null;
   available: boolean;
 };
 
-const CATEGORIES: MenuCategory[] = [
+/** Legacy defaults kept only as a display fallback if the categories
+ * endpoint is unreachable; live categories come from the API (Phase 19). */
+const LEGACY_CATEGORIES: MenuCategory[] = [
   "Starters",
   "Main Course",
   "Drinks",
   "Desserts",
 ];
 
-const CATEGORY_STYLES: Record<MenuCategory, string> = {
+const KNOWN_CATEGORY_STYLES: Record<string, string> = {
   Starters: "bg-emerald-50 text-emerald-700",
   "Main Course": "bg-orange-50 text-orange-700",
   Drinks: "bg-sky-50 text-sky-700",
   Desserts: "bg-pink-50 text-pink-700",
 };
 
+const FALLBACK_PALETTE = [
+  "bg-violet-50 text-violet-700",
+  "bg-teal-50 text-teal-700",
+  "bg-rose-50 text-rose-700",
+  "bg-amber-50 text-amber-700",
+  "bg-indigo-50 text-indigo-700",
+];
+
+/** Deterministic badge style for arbitrary category names (Phase 19). */
+function categoryStyle(name: string): string {
+  const known = KNOWN_CATEGORY_STYLES[name];
+  if (known) return known;
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  return FALLBACK_PALETTE[hash % FALLBACK_PALETTE.length];
+}
+
 const EMPTY_FORM: FormState = {
   name: "",
   description: "",
-  category: "Starters",
+  categoryId: "",
   price: "",
   imageUrl: "",
   imageFile: null,
@@ -1269,7 +1298,18 @@ const MenuPage = () => {
   const [saving, setSaving] = useState(false);
 
   const [search, setSearch] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState<MenuCategory | "All">("All");
+  const [categoryFilter, setCategoryFilter] = useState<string>("All");
+  // Phase 19: dynamic categories from the API (fallback: derived from items).
+  const [categories, setCategories] = useState<MenuCategoryRecord[]>([]);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [categoryBusyId, setCategoryBusyId] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState("");
+  const [renameDrafts, setRenameDrafts] = useState<Record<string, string>>({});
+  const [reassignDrafts, setReassignDrafts] = useState<Record<string, string>>(
+    {},
+  );
+  const hints = getPrincipalHints();
+  const canManageCategories = roleAllows(hints, ["OWNER", "MANAGER"]);
   const [modal, setModal] = useState<ModalState>({ mode: "closed" });
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [formError, setFormError] = useState("");
@@ -1281,14 +1321,137 @@ const MenuPage = () => {
     setLoading(true);
     setPageError("");
     try {
-      const items = await getMenuItems();
-      setItems(items);
+      const [fetchedItems, fetchedCategories] = await Promise.all([
+        getMenuItems(),
+        getMenuCategories().catch(() => null),
+      ]);
+      setItems(fetchedItems);
+      if (fetchedCategories) {
+        setCategories(fetchedCategories);
+      } else {
+        // Fallback (older backend/no categories yet): derive from items.
+        const names = [...new Set(fetchedItems.map((i) => i.category))];
+        setCategories(
+          names.map((name, idx) => ({
+            id: `legacy:${name}`,
+            name,
+            sortOrder: idx,
+            active: true,
+            itemCount: fetchedItems.filter((i) => i.category === name).length,
+          })),
+        );
+      }
     } catch (err) {
       setPageError(toMenuApiError(err).message);
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const reloadCategories = useCallback(async () => {
+    try {
+      setCategories(await getMenuCategories());
+    } catch {
+      // Keep the last known list; item refetch still runs.
+    }
+    await fetchMenuItems();
+  }, [fetchMenuItems]);
+
+  const categoryNames = useMemo(() => {
+    const names = categories.map((c) => c.name);
+    for (const item of items) {
+      if (!names.includes(item.category)) names.push(item.category);
+    }
+    return names.length > 0 ? names : LEGACY_CATEGORIES;
+  }, [categories, items]);
+
+  // ── Category manager handlers (Phase 19; OWNER/MANAGER only) ──
+  const handleCreateCategory = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = newCategoryName.trim();
+    if (!name) return;
+    setCategoryBusyId("new");
+    setCategoryError("");
+    try {
+      await createMenuCategory(name);
+      setNewCategoryName("");
+      await reloadCategories();
+    } catch (err) {
+      setCategoryError(toMenuApiError(err).message);
+    } finally {
+      setCategoryBusyId(null);
+    }
+  };
+
+  const handleRenameCategory = async (category: MenuCategoryRecord) => {
+    const name = (renameDrafts[category.id] ?? "").trim();
+    if (!name || name === category.name) return;
+    setCategoryBusyId(category.id);
+    setCategoryError("");
+    try {
+      await updateMenuCategory(category.id, { name });
+      setRenameDrafts((prev) => ({ ...prev, [category.id]: "" }));
+      await reloadCategories();
+    } catch (err) {
+      setCategoryError(toMenuApiError(err).message);
+    } finally {
+      setCategoryBusyId(null);
+    }
+  };
+
+  const handleToggleCategoryActive = async (category: MenuCategoryRecord) => {
+    setCategoryBusyId(category.id);
+    setCategoryError("");
+    try {
+      await updateMenuCategory(category.id, { active: !category.active });
+      await reloadCategories();
+    } catch (err) {
+      setCategoryError(toMenuApiError(err).message);
+    } finally {
+      setCategoryBusyId(null);
+    }
+  };
+
+  const handleMoveCategory = async (
+    category: MenuCategoryRecord,
+    direction: -1 | 1,
+  ) => {
+    const idx = categories.findIndex((c) => c.id === category.id);
+    const swapIdx = idx + direction;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= categories.length) return;
+    const order = categories.map((c) => c.id);
+    [order[idx], order[swapIdx]] = [order[swapIdx], order[idx]];
+    setCategoryBusyId(category.id);
+    setCategoryError("");
+    try {
+      setCategories(await reorderMenuCategories(order));
+    } catch (err) {
+      setCategoryError(toMenuApiError(err).message);
+    } finally {
+      setCategoryBusyId(null);
+    }
+  };
+
+  const handleDeleteCategory = async (category: MenuCategoryRecord) => {
+    const target = reassignDrafts[category.id]?.trim() || undefined;
+    if (category.itemCount > 0 && !target) {
+      setCategoryError(
+        "This category has items. Pick a category to move them to, or delete its items first.",
+      );
+      return;
+    }
+    if (!window.confirm(`Delete category "${category.name}"?`)) return;
+    setCategoryBusyId(category.id);
+    setCategoryError("");
+    try {
+      await deleteMenuCategory(category.id, target);
+      await reloadCategories();
+    } catch (err) {
+      setCategoryError(toMenuApiError(err).message);
+    } finally {
+      setCategoryBusyId(null);
+    }
+  };
 
   useEffect(() => {
     fetchMenuItems();
@@ -1328,7 +1491,12 @@ const MenuPage = () => {
     setForm({
       name: item.name,
       description: item.description,
-      category: item.category,
+      categoryId:
+        item.categoryId ??
+        categories.find(
+          (c) => c.name.toLowerCase() === item.category.toLowerCase(),
+        )?.id ??
+        "",
       price: String(item.price),
       imageUrl: item.imageUrl,
       imageFile: null,
@@ -1427,6 +1595,10 @@ const MenuPage = () => {
       setFormError("Item name is required.");
       return;
     }
+    if (!form.categoryId) {
+      setFormError("Please select a category.");
+      return;
+    }
     const price = Number(form.price);
     if (Number.isNaN(price) || price < 0) {
       setFormError("Enter a valid price.");
@@ -1440,7 +1612,8 @@ const MenuPage = () => {
     const payload = {
       name: form.name.trim(),
       description: form.description.trim(),
-      category: form.category,
+      categoryId: form.categoryId,
+      category: categories.find((c) => c.id === form.categoryId)?.name,
       price,
       available: form.available,
       image: form.imageFile ?? undefined,
@@ -1528,7 +1701,7 @@ const MenuPage = () => {
           />
         </div>
         <div className="flex flex-wrap gap-2">
-          {(["All", ...CATEGORIES] as const).map((category) => (
+          {["All", ...categoryNames].map((category) => (
             <button
               key={category}
               type="button"
@@ -1544,6 +1717,146 @@ const MenuPage = () => {
           ))}
         </div>
       </div>
+
+      {/* ── Category manager (Phase 19; OWNER/MANAGER) ─────────── */}
+      {canManageCategories && (
+        <section
+          aria-label="Menu categories"
+          className="mt-6 rounded-2xl border border-orange-100 bg-white p-5 shadow-sm"
+        >
+          <h2 className="text-base font-extrabold text-slate-900">
+            Menu categories
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Categories appear on the customer menu in this order. Deleting
+            a category with items requires moving them first.
+          </p>
+
+          {categoryError && (
+            <p role="alert" className="mt-3 text-sm font-medium text-red-600">
+              {categoryError}
+            </p>
+          )}
+
+          <form onSubmit={handleCreateCategory} className="mt-4 flex gap-2">
+            <input
+              aria-label="New category name"
+              value={newCategoryName}
+              onChange={(e) => setNewCategoryName(e.target.value)}
+              placeholder="New category name"
+              maxLength={40}
+              className="w-full max-w-xs rounded-xl border border-orange-100 bg-white px-3 py-2 text-sm outline-none focus:border-orange-400"
+            />
+            <button
+              type="submit"
+              disabled={categoryBusyId === "new" || !newCategoryName.trim()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 py-2 text-sm font-bold text-white transition hover:bg-orange-600 disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4" /> Add category
+            </button>
+          </form>
+
+          <ul className="mt-4 divide-y divide-orange-50">
+            {categories.map((category, idx) => (
+              <li
+                key={category.id}
+                className="flex flex-wrap items-center gap-2 py-2.5"
+              >
+                <input
+                  aria-label={`Rename ${category.name}`}
+                  defaultValue={category.name}
+                  onChange={(e) =>
+                    setRenameDrafts((prev) => ({
+                      ...prev,
+                      [category.id]: e.target.value,
+                    }))
+                  }
+                  className="w-44 rounded-lg border border-orange-100 px-2.5 py-1.5 text-sm outline-none focus:border-orange-400"
+                />
+                <button
+                  type="button"
+                  disabled={categoryBusyId === category.id}
+                  onClick={() => void handleRenameCategory(category)}
+                  className="rounded-lg border border-orange-200 px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-orange-50 disabled:opacity-50"
+                >
+                  Rename
+                </button>
+                <span className="text-xs text-slate-400">
+                  {category.itemCount} item{category.itemCount === 1 ? "" : "s"}
+                  {category.active ? "" : " · inactive"}
+                </span>
+                <span className="ml-auto inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={categoryBusyId === category.id || idx === 0}
+                    onClick={() => void handleMoveCategory(category, -1)}
+                    aria-label={`Move ${category.name} up`}
+                    className="rounded-lg border border-orange-200 px-2 py-1 text-xs font-bold text-slate-600 transition hover:bg-orange-50 disabled:opacity-40"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      categoryBusyId === category.id ||
+                      idx === categories.length - 1
+                    }
+                    onClick={() => void handleMoveCategory(category, 1)}
+                    aria-label={`Move ${category.name} down`}
+                    className="rounded-lg border border-orange-200 px-2 py-1 text-xs font-bold text-slate-600 transition hover:bg-orange-50 disabled:opacity-40"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    disabled={categoryBusyId === category.id}
+                    onClick={() => void handleToggleCategoryActive(category)}
+                    className="rounded-lg border border-orange-200 px-2.5 py-1 text-xs font-bold text-slate-600 transition hover:bg-orange-50 disabled:opacity-50"
+                  >
+                    {category.active ? "Deactivate" : "Activate"}
+                  </button>
+                  {category.itemCount > 0 && (
+                    <select
+                      aria-label={`Move items from ${category.name} to`}
+                      value={reassignDrafts[category.id] ?? ""}
+                      onChange={(e) =>
+                        setReassignDrafts((prev) => ({
+                          ...prev,
+                          [category.id]: e.target.value,
+                        }))
+                      }
+                      className="rounded-lg border border-orange-200 px-2 py-1 text-xs outline-none focus:border-orange-400"
+                    >
+                      <option value="">Move items to…</option>
+                      {categories
+                        .filter((c) => c.id !== category.id && c.active)
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    disabled={categoryBusyId === category.id}
+                    onClick={() => void handleDeleteCategory(category)}
+                    aria-label={`Delete ${category.name}`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-xs font-bold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+          {categories.length === 0 && (
+            <p className="mt-3 text-sm text-slate-500">
+              No categories yet — add your first one above.
+            </p>
+          )}
+        </section>
+      )}
 
       {/* Item cards */}
       {loading ? (
@@ -1580,7 +1893,7 @@ const MenuPage = () => {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <span
-                      className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${CATEGORY_STYLES[item.category]}`}
+                      className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${categoryStyle(item.category)}`}
                     >
                       {item.category}
                     </span>
@@ -1708,20 +2021,26 @@ const MenuPage = () => {
                   </label>
                   <select
                     id="item-category"
-                    value={form.category}
+                    value={form.categoryId}
                     onChange={(event) =>
                       setForm((prev) => ({
                         ...prev,
-                        category: event.target.value as MenuCategory,
+                        categoryId: event.target.value,
                       }))
                     }
                     className={inputClass}
                   >
-                    {CATEGORIES.map((category) => (
-                      <option key={category} value={category}>
-                        {category}
-                      </option>
-                    ))}
+                    <option value="" disabled>
+                      Select a category…
+                    </option>
+                    {categories
+                      .filter((c) => c.active || c.id === form.categoryId)
+                      .map((category) => (
+                        <option key={category.id} value={category.id}>
+                          {category.name}
+                          {category.active ? "" : " (inactive)"}
+                        </option>
+                      ))}
                   </select>
                 </div>
                 <div>
