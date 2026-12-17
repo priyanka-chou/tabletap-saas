@@ -16,6 +16,7 @@ import {
   isValidOrderTrackingTokenFormat,
 } from "../utils/orderTrackingToken.js";
 import { ORDER_TRACKING_NOT_FOUND_MESSAGE } from "../validations/orders.validation.js";
+import { computeTax, resolveOrderTaxRate, resolveTaxRate } from "../utils/tax.js";
 import {
   closedMessage,
   getClosingTime,
@@ -517,12 +518,9 @@ export async function createPublicOrder(
 
   // Always use the restaurant's configured tax rate as the authoritative
   // source. The frontend-sent taxRate is ignored to prevent a customer
-  // from overriding the restaurant's tax configuration.
-  const settingsTaxRate =
-    restaurant.settings && typeof restaurant.settings === "object"
-      ? (restaurant.settings as { taxRate?: number }).taxRate
-      : undefined;
-  const taxRate = settingsTaxRate ?? 0;
+  // from overriding the restaurant's tax configuration. resolveTaxRate
+  // validates the stored fraction and falls back to 0.
+  const taxRate = resolveTaxRate(restaurant.settings);
 
   // Public customers are not authorized to apply discounts. The controller
   // rejects any non-zero value before this point; persist 0 as defence in
@@ -533,7 +531,7 @@ export async function createPublicOrder(
     (sum, item) => sum + item.price * item.quantity,
     0,
   );
-  const tax = Math.round(subtotal * taxRate);
+  const tax = computeTax(subtotal, taxRate);
   const total = Math.max(0, subtotal + tax - discount);
 
   // Idempotency: when the client supplied an orderKey, look for an order
@@ -856,11 +854,10 @@ export async function cancelPublicOrderItemByTrackingToken(
     throw new AppError("This item is already cancelled.", 409);
   }
 
-  const settingsTaxRate =
-    order.restaurant.settings && typeof order.restaurant.settings === "object"
-      ? (order.restaurant.settings as { taxRate?: number }).taxRate
-      : undefined;
-  const taxRate = settingsTaxRate ?? 0;
+  // Preserve the tax rate this order was created with (derived from its
+  // stored totals) instead of the restaurant's CURRENT setting: changing the
+  // tax configuration must never retroactively alter an existing order.
+  const taxRate = resolveOrderTaxRate(order, order.restaurant.settings);
 
   let parentCancelled = false;
   await prisma.$transaction(async (tx) => {
@@ -887,7 +884,7 @@ export async function cancelPublicOrderItemByTrackingToken(
       where: { orderId: order.id, status: "Active" },
     });
     const subtotal = remaining.reduce((sum, i) => sum + i.price * i.quantity, 0);
-    const tax = Math.round(subtotal * taxRate);
+    const tax = computeTax(subtotal, taxRate);
     const total = Math.max(0, subtotal + tax - order.discount);
     parentCancelled = remaining.length === 0;
 

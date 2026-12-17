@@ -227,8 +227,39 @@ const CustomerMenu = () => {
   }, [token]);
 
   useEffect(() => {
-    fetchMenu();
-  }, [fetchMenu]);
+    let active = true;
+    if (!token) {
+      // No token: the page can only be reached by scanning a table QR code.
+      // Deferred so the effect body itself performs no synchronous setState.
+      void Promise.resolve().then(() => {
+        if (!active) return;
+        setLoading(false);
+        setPageError(
+          "Missing table QR code. Please scan your table's QR code to open the menu.",
+        );
+      });
+      return () => {
+        active = false;
+      };
+    }
+    (async () => {
+      try {
+        const data = await getPublicMenuByQrToken(token);
+        if (!active) return;
+        setRestaurant(data.restaurant);
+        setApiCategories(data.categories ?? null);
+        setItems(data.items);
+        setResolvedTableNumber(data.tableNumber);
+      } catch (err) {
+        if (active) setPageError(toPublicMenuApiError(err).message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   // Persist cart changes against this table's QR token (cleared entry when
   // the cart empties — including the clearCart() after a successful order).
@@ -284,13 +315,19 @@ const CustomerMenu = () => {
     0,
   );
   // Use the restaurant's configured tax rate (same source the backend uses
-  // for the actual charge). Falls back to 0 when no settings are configured,
-  // matching the backend's behaviour.
+  // for the actual charge). The stored value is a fraction (0.05 = 5%) and
+  // is validated here exactly like the backend: malformed data falls back to
+  // 0 instead of rendering NaN.
+  const rawTaxRate =
+    restaurant?.settings && typeof restaurant.settings === "object"
+      ? (restaurant.settings as { taxRate?: unknown }).taxRate
+      : undefined;
   const taxRate =
-    restaurant?.settings &&
-    typeof restaurant.settings === "object" &&
-    "taxRate" in (restaurant.settings as Record<string, unknown>)
-      ? ((restaurant.settings as { taxRate?: number }).taxRate ?? 0)
+    typeof rawTaxRate === "number" &&
+    Number.isFinite(rawTaxRate) &&
+    rawTaxRate >= 0 &&
+    rawTaxRate <= 1
+      ? rawTaxRate
       : 0;
   const tax = Math.round(subtotal * taxRate);
   const total = subtotal + tax;
