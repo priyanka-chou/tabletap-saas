@@ -85,8 +85,30 @@ const CheckoutPage = () => {
   }, [planParam]);
 
   useEffect(() => {
-    fetchPlans();
-  }, [fetchPlans]);
+    let active = true;
+    (async () => {
+      try {
+        const planData = await listPlans();
+        if (!active) return;
+        setPlans(planData);
+        const byKey = planData.find(
+          (p) => p.key.toUpperCase() === (planParam ?? "").toUpperCase(),
+        );
+        setSelectedPlanId(
+          byKey
+            ? byKey.id
+            : planData.find((p) => p.priceInr > 0)?.id ?? planData[0]?.id ?? null,
+        );
+      } catch (err) {
+        if (active) setPlansError(toSubscriptionApiError(err).message);
+      } finally {
+        if (active) setPlansLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [planParam]);
 
   // If the plan is missing or invalid and we have no catalog to fall back
   // on, send the user back to signup (not a broken page). Guarded by

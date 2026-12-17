@@ -11,7 +11,6 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 import type { AuthUser } from "../../services/authApi";
 import { getSocket } from "../../services/socket";
-import { getRestaurant } from "../../services/restaurantApi";
 import RestaurantLogo from "./RestaurantLogo";
 import {
   getNotifications,
@@ -25,7 +24,6 @@ import {
 
 const ROLE_LABELS: Record<string, string> = {
   OWNER: "Restaurant Owner",
-  STAFF: "Staff",
   RESTAURANT_OWNER: "Restaurant Owner",
   ADMIN: "Admin",
 };
@@ -87,26 +85,13 @@ const Header = ({
 }: HeaderProps) => {
   const navigate = useNavigate();
 
-  // Phase 20: restaurant branding (logo) for the dashboard header.
-  const [restaurant, setRestaurant] = useState<{
-    name: string;
-    logoUrl: string | null;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!user) return;
-    let isActive = true;
-    getRestaurant()
-      .then((r) => {
-        if (isActive) setRestaurant({ name: r.name, logoUrl: r.logoUrl });
-      })
-      .catch(() => {
-        // Branding is optional for the header; ignore fetch failures.
-      });
-    return () => {
-      isActive = false;
-    };
-  }, [user]);
+  // Single source of truth for restaurant branding: the shared auth user
+  // (GET /auth/me), which is re-fetched after profile/logo updates. The
+  // avatar initial derives from the same name, so the heading, dropdown
+  // label, logo and initial can never disagree.
+  const restaurantDisplayName =
+    user?.restaurantName?.trim() || user?.restaurant?.name?.trim() || "Restaurant";
+  const restaurantLogoUrl = user?.restaurant?.logoUrl ?? null;
 
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -246,21 +231,12 @@ const Header = ({
           <Menu className="h-5 w-5" />
         </button>
 
-        {/* Phase 20: shared restaurant logo (initials fallback). */}
-        {restaurant ? (
-          <RestaurantLogo
-            size="sm"
-            name={restaurant.name}
-            logoUrl={restaurant.logoUrl}
-          />
-        ) : null}
-
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-orange-500">
             Restaurant Panel
           </p>
           <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">
-            {user?.restaurantName ?? "Loading…"}
+            {restaurantDisplayName}
           </h1>
         </div>
       </div>
@@ -414,13 +390,17 @@ const Header = ({
               className="flex items-center gap-2 rounded-full border border-orange-100 py-1 pl-1 pr-2 transition hover:border-orange-200 hover:bg-orange-50 sm:pr-3"
               aria-label="Open account settings"
             >
-              <span className="grid h-9 w-9 place-items-center rounded-full bg-orange-100 text-sm font-bold text-orange-700">
-                {user.name.charAt(0).toUpperCase()}
-              </span>
+              <RestaurantLogo
+                size="sm"
+                shape="circle"
+                initialOnly
+                name={restaurantDisplayName}
+                logoUrl={restaurantLogoUrl}
+              />
 
               <div className="hidden sm:block">
                 <p className="text-sm font-semibold text-slate-900">
-                  {user.name}
+                  {restaurantDisplayName}
                 </p>
                 <p className="text-xs text-slate-500">
                   {roleLabel(user.role)}

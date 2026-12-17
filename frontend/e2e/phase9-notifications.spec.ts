@@ -19,7 +19,12 @@ import { randomBytes } from "node:crypto";
 const API_BASE = process.env.TEST_API_URL ?? "http://localhost:3101/api";
 const TOKEN_KEY = "tabletap.token";
 
-function meta(): any {
+type Meta = {
+  notif: { email: string; password: string; qrToken: string; itemId: string };
+  expired: { email: string; password: string };
+};
+
+function meta(): Meta {
   return JSON.parse(readFileSync(join(process.env.TEMP ?? ".", "opencode", "p9rest-meta.json"), "utf8"));
 }
 

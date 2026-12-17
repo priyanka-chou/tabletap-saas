@@ -90,4 +90,29 @@ test("component wiring: broken-image fallback, isOpenNow and description are wir
   assert.match(profile, /removeRestaurantLogo/, "ProfilePage must wire logo removal");
   assert.match(profile, /<RestaurantLogo/, "ProfilePage must preview via RestaurantLogo");
   assert.match(profile, /description/, "ProfilePage must edit the description");
+  assert.match(
+    profile,
+    /applyRestaurantUpdate\?\.\(updated\)/,
+    "ProfilePage must push the API response into shared auth state (no reload)",
+  );
+
+  const navbar = read("frontend/src/components/Restaurant/Header.tsx");
+  assert.match(
+    navbar,
+    /user\?\.restaurant\?\.logoUrl/,
+    "navbar avatar must read the shared restaurant logoUrl",
+  );
+  assert.match(navbar, /initialOnly/, "avatar must fall back to the restaurant initial");
+  assert.equal(
+    (navbar.match(/<RestaurantLogo/g) ?? []).length,
+    1,
+    "only the right-side avatar may render a logo",
+  );
+
+  const authUser = read("frontend/src/hooks/useAuthUser.ts");
+  assert.match(
+    authUser,
+    /applyRestaurantUpdate/,
+    "shared auth state must expose a direct restaurant patch",
+  );
 });

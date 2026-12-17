@@ -74,7 +74,16 @@ const ReportsPage = () => {
   }, [range, customFrom, customTo]);
 
   useEffect(() => {
-    fetchReports();
+    let active = true;
+    void (async () => {
+      // Yield once so the effect body performs no synchronous state write
+      // (fetchReports may set an error before its first await).
+      await Promise.resolve();
+      if (active) await fetchReports();
+    })();
+    return () => {
+      active = false;
+    };
   }, [fetchReports]);
 
   const dateOptions: ReportRange[] = [

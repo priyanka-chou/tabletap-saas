@@ -72,8 +72,29 @@ const BillingPage = () => {
   }, []);
 
   useEffect(() => {
-    fetchAll();
-  }, [fetchAll]);
+    // Inline async boundary: state is set only after the requests resolve.
+    let active = true;
+    (async () => {
+      try {
+        const [planData, requests, subData] = await Promise.all([
+          listPlans(),
+          getMyPlanChangeRequests(),
+          getMySubscription(),
+        ]);
+        if (!active) return;
+        setPlans(planData);
+        setSubscription(subData);
+        setPendingRequests(requests);
+      } catch (err) {
+        if (active) setPageError(toSubscriptionApiError(err).message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleRequestPlanChange = async (plan: Plan) => {
     // No-op when the user is already on this plan.

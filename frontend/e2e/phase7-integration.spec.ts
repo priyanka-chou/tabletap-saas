@@ -16,6 +16,37 @@ import { randomBytes } from "node:crypto";
 const API_BASE = process.env.TEST_API_URL ?? "http://localhost:3101/api";
 const TOKEN_KEY = "tabletap.token";
 
+// Minimal JSON shapes for the API responses this spec reads.
+type PlacedOrderJson = {
+  data: {
+    number: number;
+    trackingToken: string;
+    items: Array<{ id: string; name: string }>;
+  };
+};
+type CompletedOrdersJson = {
+  data: {
+    orders: Array<{
+      id: string;
+      number: number;
+      paymentMethod: string | null;
+      paymentStatus: string | null;
+      completedAt: string | null;
+    }>;
+  };
+};
+type TablesJson = { data: Array<{ number: number; status: string }> };
+type NotificationsJson = {
+  data?:
+    | { notifications?: Array<{ orderId: string | null }> }
+    | Array<{ orderId: string | null }>;
+};
+type OrderDetailJson = {
+  data: { completedAt: string | null; paymentMethod: string | null };
+};
+type CreatedOrderJson = { data: { number: number } };
+type PaginatedOrdersJson = { data: { pagination: { pageSize: number } } };
+
 function meta(): {
   a: { email: string; password: string };
   b: { email: string; password: string };
@@ -37,12 +68,12 @@ async function loginViaApi(email: string, password: string): Promise<string> {
   return body.data.token;
 }
 
-async function apiJson(
+async function apiJson<T = unknown>(
   method: string,
   path: string,
   token: string | undefined,
   body?: unknown,
-): Promise<{ status: number; json: any }> {
+): Promise<{ status: number; json: T }> {
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     headers: {
@@ -51,7 +82,8 @@ async function apiJson(
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: res.status, json: await res.json().catch(() => ({})) };
+  const json = (await res.json().catch(() => ({}))) as T;
+  return { status: res.status, json };
 }
 
 async function loginInBrowser(page: Page, token: string): Promise<void> {
@@ -79,7 +111,7 @@ test.describe.serial("Phase 7 kitchen integration (live)", () => {
     const tokenB = await loginViaApi(m.b.email, m.b.password);
 
     // 1) Customer places a QR order (Burger x2 + Fries x1) on A's table 9.
-    const placed = await apiJson("POST", `/public/qr/${m.qrToken}/orders`, undefined, {
+    const placed = await apiJson<PlacedOrderJson>("POST", `/public/qr/${m.qrToken}/orders`, undefined, {
       items: [
         { menuItemId: m.burgerId, quantity: 2 },
         { menuItemId: m.friesId, quantity: 1 },
@@ -87,9 +119,9 @@ test.describe.serial("Phase 7 kitchen integration (live)", () => {
       orderKey: randomBytes(16).toString("hex"),
     });
     expect(placed.status).toBe(201);
-    const orderNumber = placed.json.data.number as number;
-    const trackingToken = placed.json.data.trackingToken as string;
-    const friesLine = placed.json.data.items.find((i: any) => i.name === "Int Fries");
+    const orderNumber = placed.json.data.number;
+    const trackingToken = placed.json.data.trackingToken;
+    const friesLine = placed.json.data.items.find((i) => i.name === "Int Fries");
     expect(friesLine).toBeTruthy();
 
     // 2) Owner A opens the kitchen: order appears in New (via socket/REST).
@@ -133,36 +165,37 @@ test.describe.serial("Phase 7 kitchen integration (live)", () => {
     await expect(columnCard(page, "Completed", orderNumber)).toBeVisible({ timeout: 15000 });
 
     // The public response omits the internal id; resolve it via the list.
-    const list = await apiJson("GET", `/orders?status=Completed&page=1&pageSize=10`, tokenA);
-    const completed = list.json.data.orders.find((o: any) => o.number === orderNumber);
+    const list = await apiJson<CompletedOrdersJson>("GET", `/orders?status=Completed&page=1&pageSize=10`, tokenA);
+    const completed = list.json.data.orders.find((o) => o.number === orderNumber);
     expect(completed, "completed order must be listable by owner A").toBeTruthy();
+    if (!completed) throw new Error("completed order must be listable by owner A");
     expect(completed.paymentMethod).toBe("Cash");
     expect(completed.paymentStatus).toBe("Paid");
     expect(completed.completedAt).toBeTruthy();
 
-    const tables = await apiJson("GET", "/tables", tokenA);
-    const table9 = tables.json.data.find((t: any) => t.number === 9);
+    const tables = await apiJson<TablesJson>("GET", "/tables", tokenA);
+    const table9 = tables.json.data.find((t) => t.number === 9);
     expect(table9?.status).toBe("Available");
 
     // 6) Same-status replay: no completedAt/payment change, no new notification.
-    const notifsBefore = await apiJson("GET", "/notifications", tokenA);
-    const countFor = (j: any) =>
-      (j.data?.notifications ?? j.data ?? []).filter((n: any) => n.orderId === completed.id).length;
+    const notifsBefore = await apiJson<NotificationsJson>("GET", "/notifications", tokenA);
+    const countFor = (j: NotificationsJson) =>
+      (j.data?.notifications ?? j.data ?? []).filter((n) => n.orderId === completed.id).length;
     const before = countFor(notifsBefore.json);
     const replay = await apiJson("PATCH", `/orders/${completed.id}/status`, tokenA, {
       status: "Completed",
       paymentMethod: "UPI",
     });
     expect(replay.status).toBe(200);
-    const after = await apiJson("GET", `/orders/${completed.id}`, tokenA);
+    const after = await apiJson<OrderDetailJson>("GET", `/orders/${completed.id}`, tokenA);
     expect(after.json.data.completedAt).toBe(completed.completedAt);
     expect(after.json.data.paymentMethod).toBe("Cash");
-    const notifsAfter = await apiJson("GET", "/notifications", tokenA);
+    const notifsAfter = await apiJson<NotificationsJson>("GET", "/notifications", tokenA);
     expect(countFor(notifsAfter.json)).toBe(before);
 
     // 7) Numbering continues uniquely; pagination cap enforced.
     const mk = async () =>
-      apiJson("POST", "/orders", tokenA, {
+      apiJson<CreatedOrderJson>("POST", "/orders", tokenA, {
         items: [{ name: "Int Burger", price: 100, quantity: 1 }],
         orderKey: randomBytes(16).toString("hex"),
       });
@@ -171,7 +204,7 @@ test.describe.serial("Phase 7 kitchen integration (live)", () => {
     expect(n1.status).toBe(201);
     expect(n2.status).toBe(201);
     expect(n2.json.data.number).toBe(n1.json.data.number + 1);
-    const capped = await apiJson("GET", "/orders?page=1&pageSize=101", tokenA);
+    const capped = await apiJson<PaginatedOrdersJson>("GET", "/orders?page=1&pageSize=101", tokenA);
     expect(capped.json.data.pagination.pageSize).toBe(100);
 
     // 8) Tenant isolation: owner B's kitchen never shows A's order.

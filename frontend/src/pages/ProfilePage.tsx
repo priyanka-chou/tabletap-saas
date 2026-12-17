@@ -62,8 +62,15 @@ type ToastState = { message: string; type: "success" | "error" } | null;
 const ProfilePage = () => {
   // Provided by RestaurantLayout: re-fetch the shared auth user after a
   // successful profile save so the header/navbar name updates immediately.
-  const { refreshUser } = useOutletContext<{
+  const { refreshUser, applyRestaurantUpdate } = useOutletContext<{
     refreshUser?: () => Promise<void>;
+    applyRestaurantUpdate?: (patch: {
+      id?: string;
+      name?: string;
+      slug?: string;
+      description?: string | null;
+      logoUrl?: string | null;
+    }) => void;
   } | null>() ?? {};
 
   const [form, setForm] = useState<ProfileForm>({
@@ -103,8 +110,28 @@ const ProfilePage = () => {
   }, []);
 
   useEffect(() => {
-    fetchRestaurant();
-  }, [fetchRestaurant]);
+    let active = true;
+    (async () => {
+      try {
+        const restaurant = await getRestaurant();
+        if (!active) return;
+        setForm({
+          name: restaurant.name,
+          phone: restaurant.phone ?? "",
+          address: restaurant.address ?? "",
+          description: restaurant.description ?? "",
+        });
+        setLogoUrl(restaurant.logoUrl);
+      } catch (err) {
+        if (active) setPageError(toRestaurantApiError(err).message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const showToast = (message: string, type: "success" | "error") => {
     setToast({ message, type });
@@ -149,8 +176,11 @@ const ProfilePage = () => {
     setUploading(true);
     setPageError("");
     try {
-      await uploadRestaurantLogo(file);
-      await fetchRestaurant();
+      const updated = await uploadRestaurantLogo(file);
+      // Use the API response directly: update the Profile preview and the
+      // shared auth state consumed by the navbar avatar in one step.
+      setLogoUrl(updated.logoUrl);
+      applyRestaurantUpdate?.(updated);
       showToast("Logo uploaded successfully.", "success");
     } catch (err) {
       const message = toRestaurantApiError(err).message;
@@ -166,8 +196,9 @@ const ProfilePage = () => {
     setRemoving(true);
     setPageError("");
     try {
-      await removeRestaurantLogo();
-      await fetchRestaurant();
+      const updated = await removeRestaurantLogo();
+      setLogoUrl(null);
+      applyRestaurantUpdate?.(updated);
       showToast("Logo removed successfully.", "success");
     } catch (err) {
       const message = toRestaurantApiError(err).message;

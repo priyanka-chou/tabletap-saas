@@ -188,7 +188,16 @@ const SettingsPage = () => {
   }, []);
 
   useEffect(() => {
-    fetchRestaurant();
+    let active = true;
+    void (async () => {
+      // Yield once so no state is written synchronously from the effect
+      // body; the fetch then runs with its normal loading/error handling.
+      await Promise.resolve();
+      if (active) await fetchRestaurant();
+    })();
+    return () => {
+      active = false;
+    };
   }, [fetchRestaurant]);
 
   const saveInfo = async (event: FormEvent<HTMLFormElement>) => {

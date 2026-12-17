@@ -6,6 +6,11 @@ import {
   type RestaurantLogoSize,
 } from "../../utils/restaurantDisplay";
 
+const SHAPE_CLASSES: Record<"rounded" | "circle", string> = {
+  rounded: "rounded-2xl",
+  circle: "rounded-full",
+};
+
 // ── Types ──────────────────────────────────────────────────────────────
 
 type RestaurantLogoProps = {
@@ -15,6 +20,10 @@ type RestaurantLogoProps = {
   logoUrl?: string | null;
   /** Render size. Defaults to "md". */
   size?: RestaurantLogoSize;
+  /** Corner style. Defaults to "rounded" (2xl); "circle" for avatars. */
+  shape?: "rounded" | "circle";
+  /** Fallback shows only the first initial instead of first+last. */
+  initialOnly?: boolean;
   className?: string;
 };
 
@@ -33,6 +42,8 @@ const RestaurantLogo = ({
   name,
   logoUrl,
   size = "md",
+  shape = "rounded",
+  initialOnly = false,
   className = "",
 }: RestaurantLogoProps) => {
   // Broken-image fallback: remember which URL failed. If the logo URL
@@ -44,11 +55,12 @@ const RestaurantLogo = ({
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-orange-500 text-white shadow-sm shadow-orange-200 ${SIZE_CLASSES[size]} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center overflow-hidden ${SHAPE_CLASSES[shape]} bg-orange-500 text-white shadow-sm shadow-orange-200 ${SIZE_CLASSES[size]} ${className}`}
       data-testid="restaurant-logo"
     >
       {showLogo && logoUrl ? (
         <img
+          key={logoUrl}
           src={resolveLogoSrc(logoUrl)}
           alt=""
           className="h-full w-full object-cover"
@@ -59,7 +71,9 @@ const RestaurantLogo = ({
           className="text-sm font-extrabold"
           data-testid="restaurant-logo-initials"
         >
-          {initialsOf(name || "?")}
+          {initialOnly
+            ? (name || "?").trim().charAt(0).toUpperCase() || "?"
+            : initialsOf(name || "?")}
         </span>
       )}
     </span>

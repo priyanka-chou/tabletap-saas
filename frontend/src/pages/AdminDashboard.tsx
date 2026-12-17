@@ -197,8 +197,51 @@ const AdminDashboard = () => {
   }, [search]);
 
   useEffect(() => {
-    fetchAll();
-  }, [fetchAll]);
+    // Inline copy of fetchAll's request logic: the first state write happens
+    // after the awaited requests, never synchronously in the effect body.
+    const seq = ++fetchSeqRef.current;
+    (async () => {
+      try {
+        const [rests, act, requests, planCatalog] = await Promise.all([
+          getAdminRestaurants({
+            search: debouncedSearch,
+            status: statusFilter === "All" ? undefined : statusFilter,
+            page,
+            limit: 20,
+          }),
+          getAdminActivity(),
+          getPlanChangeRequests("PENDING"),
+          listPlans(),
+        ]);
+        if (seq !== fetchSeqRef.current) return;
+        setRestaurants(rests.restaurants);
+        setPagination({
+          total: rests.total,
+          page: rests.page,
+          limit: rests.limit,
+          totalPages: rests.totalPages,
+        });
+        setActivity(act);
+        setPlanChangeRequests(requests);
+        setPlans(planCatalog);
+        if (rests.totalPages === 0) {
+          if (page !== 1) setPage(1);
+        } else if (page > rests.totalPages) {
+          setPage(rests.totalPages);
+        }
+      } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
+        const e = toAdminApiError(err);
+        if (e.status === 403 || e.status === 503) {
+          setNotAuthorized(true);
+        } else {
+          setPageError(e.message);
+        }
+      } finally {
+        if (seq === fetchSeqRef.current) setLoading(false);
+      }
+    })();
+  }, [debouncedSearch, statusFilter, page]);
 
   const toggleStatus = async (id: string, next: "Active" | "Suspended") => {
     setPendingId(id);

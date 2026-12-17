@@ -23,8 +23,23 @@ const Dashboard = () => {
   }, []);
 
   useEffect(() => {
-    fetchDashboard();
-  }, [fetchDashboard]);
+    // Async callbacks only: no state is set synchronously in the effect
+    // body (react-hooks/set-state-in-effect).
+    let active = true;
+    getDashboard()
+      .then((d) => {
+        if (active) setData(d);
+      })
+      .catch((err) => {
+        if (active) setPageError(toDashboardApiError(err).message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <>
