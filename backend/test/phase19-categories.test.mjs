@@ -15,7 +15,7 @@ import "dotenv/config";
  *   - menu-item categoryId resolution (id, legacy name, foreign → 404,
  *     inactive → 400), legacy null-categoryId item stays visible
  *   - RBAC: waiter read-only, manager manages, owner full
- *   - plan-limit interplay (trial 20 items) still enforced for staff
+ *   - plan-limit interplay (trial 20 items) still enforced for the owner
  *   - migration backfill: pre-existing rows carry categoryIds
  */
 
@@ -77,20 +77,6 @@ async function seedRest(key) {
   return rec;
 }
 
-async function seedStaffToken(rest, key, role) {
-  seq += 1;
-  const email = `p19${key.toLowerCase()}_${suffix}@test.local`;
-  await client.query(
-    'INSERT INTO staff (id, "restaurantId", name, email, role, status, "passwordHash", "tokenVersion", "updatedAt") VALUES ($1,$2,$3,$4,$5,\'Active\',$6,1, now())',
-    [`p19staff${key}_${suffix}`, rest.restId, `P19 ${key}`, email, role, await bcrypt.hash("staffpass123", 10)],
-  );
-  const login = await api("POST", "/auth/staff/login", {
-    body: { restaurantSlug: rest.slug, email, password: "staffpass123" },
-  });
-  assert.equal(login.status, 200, login.text.slice(0, 200));
-  return login.json.data.token;
-}
-
 function menuBody(extra) {
   return { name: `P19 Dish ${randomBytes(2).toString("hex")}`, description: "", price: 100, available: true, ...extra };
 }
@@ -111,8 +97,6 @@ test.before(async () => {
   assert.ok(col.rows[0].n >= 5, "menu_categories migration must be applied to the TEST database");
 
   fx.r1 = await seedRest("R1");
-  fx.managerToken = await seedStaffToken(fx.r1, "MGR", "Manager");
-  fx.waiterToken = await seedStaffToken(fx.r1, "WAI", "Waiter");
   fx.r2 = await seedRest("R2");
 });
 
@@ -123,7 +107,6 @@ test.after(async () => {
       await client.query('DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "restaurantId" = $1)', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM orders WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM menu_items WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
-      await client.query('DELETE FROM staff WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM menu_categories WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM tables WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM subscriptions WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
@@ -152,13 +135,13 @@ test("CRUD: create, case-insensitive duplicate 409, list ordering + counts", asy
   const dup = await api("POST", "/menu/categories", { auth: fx.r1.ownerToken, body: { name: "beverages" } });
   assert.equal(dup.status, 409);
 
-  const des = await api("POST", "/menu/categories", { auth: fx.managerToken, body: { name: "Desserts" } });
-  assert.equal(des.status, 201, "manager may create categories");
+  const des = await api("POST", "/menu/categories", { auth: fx.r1.ownerToken, body: { name: "Desserts" } });
+  assert.equal(des.status, 201, "owner may create categories");
   fx.desId = des.json.data.id;
   assert.ok(des.json.data.sortOrder > bev.json.data.sortOrder, "new categories append at the end");
 
-  const list = await api("GET", "/menu/categories", { auth: fx.waiterToken });
-  assert.equal(list.status, 200, "waiter may view categories");
+  const list = await api("GET", "/menu/categories", { auth: fx.r1.ownerToken });
+  assert.equal(list.status, 200);
   assert.deepEqual(list.json.data.map((c) => c.name), ["Beverages", "Desserts"]);
 });
 
@@ -173,7 +156,7 @@ test("menu items: categoryId resolves + legacy string syncs; legacy name resolve
   fx.bevItemId = byId.json.data.id;
 
   const byName = await api("POST", "/menu", {
-    auth: fx.managerToken,
+    auth: fx.r1.ownerToken,
     body: menuBody({ category: "desserts" }),
   });
   assert.equal(byName.status, 201, byName.text.slice(0, 300));
@@ -215,7 +198,7 @@ test("reorder persists and validates the complete id set", async () => {
   const ids = list1.json.data.map((c) => c.id);
   const reversed = [...ids].reverse();
   const res = await api("POST", "/menu/categories/reorder", {
-    auth: fx.managerToken,
+    auth: fx.r1.ownerToken,
     body: { order: reversed },
   });
   assert.equal(res.status, 200, res.text.slice(0, 200));
@@ -288,17 +271,7 @@ test("delete: in-use 409 without target; reassignment moves items then deletes",
   assert.ok(!list.json.data.some((c) => c.id === fx.bevId));
 });
 
-test("RBAC: waiter writes denied, manager writes allowed, cross-tenant patch 404", async () => {
-  assert.equal(
-    (await api("POST", "/menu/categories", { auth: fx.waiterToken, body: { name: "Nope" } })).status,
-    403,
-  );
-  assert.equal(
-    (await api("PATCH", `/menu/categories/${fx.desId}`, { auth: fx.waiterToken, body: { sortOrder: 9 } })).status,
-    403,
-  );
-  const mgrCreate = await api("POST", "/menu/categories", { auth: fx.managerToken, body: { name: "Specials" } });
-  assert.equal(mgrCreate.status, 201);
+test("RBAC: cross-tenant category patch is 404", async () => {
   const crossPatch = await api("PATCH", `/menu/categories/${fx.foreignCatId}`, {
     auth: fx.r1.ownerToken,
     body: { name: "Hijack" },
@@ -320,9 +293,8 @@ test("legacy null-categoryId item remains visible publicly", async () => {
   );
 });
 
-test("plan limits still bind item creation under staff tokens", async () => {
+test("plan limits still bind item creation for the owner", async () => {
   const r3 = await seedRest("R3");
-  const mgr3 = await seedStaffToken(r3, "MGR3", "Manager");
   const cat = await api("POST", "/menu/categories", { auth: r3.ownerToken, body: { name: "Mains" } });
   assert.equal(cat.status, 201);
   for (let i = 0; i < 20; i++) {
@@ -332,7 +304,7 @@ test("plan limits still bind item creation under staff tokens", async () => {
     );
   }
   const res = await api("POST", "/menu", {
-    auth: mgr3,
+    auth: r3.ownerToken,
     body: menuBody({ categoryId: cat.json.data.id }),
   });
   assert.equal(res.status, 403);

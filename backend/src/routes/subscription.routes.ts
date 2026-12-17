@@ -41,30 +41,30 @@ function validateRequest<
 // ─── Routes ──────────────────────────────────────────────────────────────
 
 subscriptionRouter.get("/plans", listPlansHandler);
-// Phase 17 RBAC: billing view OWNER/MANAGER; plan-change creation OWNER.
+// Owner-only billing and plan-change routes.
 subscriptionRouter.get(
   "/subscription",
   authenticate,
-  requireRole("OWNER", "MANAGER"),
+  requireRole(),
   getMySubscriptionHandler,
 );
 subscriptionRouter.get(
   "/subscription/requests",
   authenticate,
-  requireRole("OWNER", "MANAGER"),
+  requireRole(),
   getMyPlanChangeRequestsHandler,
 );
 subscriptionRouter.post(
   "/subscription/change",
   authenticate,
-  requireRole("OWNER"),
+  requireRole(),
   validateRequest(validateChangeSubscription),
   changeSubscriptionHandler,
 );
 subscriptionRouter.post(
   "/subscription/request-change",
   authenticate,
-  requireRole("OWNER"),
+  requireRole(),
   validateRequest(validatePlanChangeRequest),
   requestPlanChangeHandler,
 );

@@ -34,7 +34,7 @@ const router = Router();
 // Dynamic categories (Phase 19)
 // Registered before the item routes; literal segments (categories,
 // categories/reorder) never collide with /:id item routes.
-const categoryManageRoles = requireRole("OWNER", "MANAGER");
+const categoryManageRoles = requireRole();
 
 // GET /api/menu/categories — any authenticated principal of the restaurant
 router.get("/categories", authenticate, listMenuCategoriesHandler);
@@ -78,7 +78,7 @@ router.get("/", authenticate, getMenuItemsHandler);
 router.post(
   "/",
   authenticate,
-  requireRole("OWNER", "MANAGER"),
+  requireRole(),
   imageUpload.single("image"),
   verifyUploadedImageSignature,
   createMenuItemHandler,
@@ -90,21 +90,21 @@ router.post(
 router.patch(
   "/:id",
   authenticate,
-  requireRole("OWNER", "MANAGER"),
+  requireRole(),
   imageUpload.single("image"),
   verifyUploadedImageSignature,
   updateMenuItemHandler,
 );
 
 // DELETE /api/menu/:id
-router.delete("/:id", authenticate, requireRole("OWNER", "MANAGER"), deleteMenuItemHandler);
+router.delete("/:id", authenticate, requireRole(), deleteMenuItemHandler);
 
 // PATCH /api/menu/:id/availability — inline "Available" switch in MenuPage.
 // No multer needed: the body is a small JSON `{ available: boolean }`.
 router.patch(
   "/:id/availability",
   authenticate,
-  requireRole("OWNER", "MANAGER"),
+  requireRole(),
   toggleMenuItemAvailabilityHandler,
 );
 

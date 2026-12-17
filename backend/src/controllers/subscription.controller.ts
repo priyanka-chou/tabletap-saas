@@ -41,7 +41,7 @@ export const getMySubscriptionHandler = asyncHandler(
       throw new AppError("Authentication required", 401);
     }
 
-    // Phase 17: principal-scoped (a MANAGER may view billing).
+    // Owner-scoped subscription/billing access.
     const restaurantId = await resolveRestaurantId(req);
     const subscription = await getSubscriptionByRestaurantId(restaurantId);
 

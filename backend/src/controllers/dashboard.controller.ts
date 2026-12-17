@@ -11,7 +11,7 @@ import { resolveRestaurantId } from "../utils/requestPrincipal.js";
 
 export const getDashboardHandler = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
-    // Phase 17: principal-aware resolution (owner or staff restaurant).
+    // Resolve the authenticated owner's restaurant.
     const restaurantId = await resolveRestaurantId(req);
 
     const data = await getDashboard(restaurantId);

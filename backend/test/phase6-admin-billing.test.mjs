@@ -7,7 +7,7 @@ import "dotenv/config";
 /**
  * PHASE 6 — Super Admin & Billing (live API + PostgreSQL):
  *   1. Admin auth: real operator login, wrong password, missing/invalid/
- *      expired tokens, owner + STAFF 403s.
+ *      expired tokens, owner 403s.
  *   2/3. Restaurant suspend/reactivate persistence + suspended-owner gate;
  *      /api/admin/activity statistics verified against live DB counts.
  *   4/5. Plan-change requests: invalid plan, duplicate-race safety, approve
@@ -134,7 +134,7 @@ test("1a. configured admin can really log in; wrong password is rejected (401)",
   assert.equal(bad.status, 401, `wrong admin password: expected 401, got ${bad.status}`);
 });
 
-test("1b. admin endpoints reject missing, garbage and expired tokens (401); owner/staff get 403", async () => {
+test("1b. admin endpoints reject missing, garbage and expired tokens (401); owner gets 403", async () => {
   const noTok = await api("GET", "/admin/restaurants");
   assert.equal(noTok.status, 401, `no token: expected 401, got ${noTok.status}`);
 
@@ -152,9 +152,8 @@ test("1b. admin endpoints reject missing, garbage and expired tokens (401); owne
   const owner = await api("GET", "/admin/restaurants", { token: fx.ownerA.token });
   assert.equal(owner.status, 403, `ordinary owner: expected 403, got ${owner.status}`);
 
-  const staffJwt = mint({ id: fx.ownerB.userId, name: "P6 B", email: fx.ownerB.email, role: "STAFF" });
-  const staff = await api("GET", "/admin/restaurants", { token: staffJwt });
-  assert.equal(staff.status, 403, `staff role: expected 403, got ${staff.status}`);
+  const ownerB = await api("GET", "/admin/restaurants", { token: fx.ownerB.token });
+  assert.equal(ownerB.status, 403, `second owner: expected 403, got ${ownerB.status}`);
 });
 
 // ───────────────────────── 3. Admin dashboard statistics ─────────────────────────

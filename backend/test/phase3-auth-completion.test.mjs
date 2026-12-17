@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import jwt from "jsonwebtoken";
-import bcrypt from "bcrypt";
 import { createHash } from "node:crypto";
 import "dotenv/config";
 
@@ -23,7 +22,7 @@ import "dotenv/config";
  * reset codes are seeded directly into the test DB (existing repo
  * mechanism). No real user is emailed. No token values are printed.
  *
- * Fixtures: two synthetic owners + one synthetic STAFF user created here and
+ * Fixtures: two synthetic owners created here and one configured admin
  * removed in test.after. The pre-existing synthetic operator (ADMIN_EMAIL)
  * row is used read-only for login and is never modified or deleted.
  */
@@ -66,13 +65,8 @@ const OWNER2 = {
   pw: "Phase3Second123!",
   otp: "778899",
 };
-const STAFF = {
-  email: `phase3-staff-${suffix}@test.local`,
-  name: "Phase3 Staff",
-  pw: "Phase3Staff123!",
-};
 
-const fx = { owner: {}, owner2: {}, staff: {}, admin: {} }; // ids/tokens (never printed)
+const fx = { owner: {}, owner2: {}, admin: {} }; // ids/tokens (never printed)
 
 async function api(method, path, { body, token, cookie } = {}) {
   const headers = { "Content-Type": "application/json" };
@@ -130,16 +124,6 @@ test.before(async () => {
   Object.assign(fx.owner, await createOwner({ ...OWNER, pw: OWNER.pw0 }));
   Object.assign(fx.owner2, await createOwner(OWNER2));
 
-  // Synthetic STAFF user row (no restaurant) — inserted directly in test DB.
-  const staffHash = bcrypt.hashSync(STAFF.pw, 10);
-  await client.query(
-    `INSERT INTO users (id, name, email, password, role, "createdAt", "updatedAt")
-     VALUES ($1, $2, $3, $4, 'STAFF', now(), now())`,
-    [`phase3staff-${suffix}`, STAFF.name, STAFF.email, staffHash]
-  );
-  const staffRow = await client.query("SELECT id FROM users WHERE email = $1", [STAFF.email]);
-  fx.staff.userId = staffRow.rows[0].id;
-
   const adminRow = await client.query(
     "SELECT id FROM users WHERE LOWER(email) = LOWER($1)", [ADMIN_EMAIL]
   );
@@ -149,10 +133,6 @@ test.before(async () => {
   const ownerLogin = await loginToken(OWNER.email, OWNER.pw0);
   assert.equal(ownerLogin.status, 200, "fixture owner login failed");
   fx.owner.token = ownerLogin.json.data.token;
-
-  const staffLogin = await loginToken(STAFF.email, STAFF.pw);
-  assert.equal(staffLogin.status, 200, "fixture staff login failed");
-  fx.staff.token = staffLogin.json.data.token;
 
   const owner2Login = await loginToken(OWNER2.email, OWNER2.pw);
   assert.equal(owner2Login.status, 200, "fixture owner2 login failed");
@@ -182,7 +162,7 @@ test.after(async () => {
         await client.query("DELETE FROM restaurants WHERE id = $1", [f.restaurantId]).catch(() => {});
       }
     }
-    for (const email of [OWNER.email, OWNER2.email, STAFF.email]) {
+    for (const email of [OWNER.email, OWNER2.email]) {
       await client.query("DELETE FROM otp_verifications WHERE email = $1", [email]).catch(() => {});
       await client.query("DELETE FROM used_reset_tokens WHERE email = $1", [email]).catch(() => {});
       await client.query("DELETE FROM pending_users WHERE email = $1", [email]).catch(() => {});
@@ -212,23 +192,22 @@ test("2a. logout with valid auth -> 200 and clears the token cookie (backend); f
   // logout() POSTs /auth/logout then always clearToken() -> sessionStorage.removeItem("tabletap.token").
 });
 
-test("2b. after logout: stateless JWT still authenticates (no server invalidation); no-token request -> 401", async () => {
-  // Actual implementation: logout only clears the cookie; the JWT itself is
-  // stateless and remains valid until expiry. Assert that real behavior.
+test("2b. after logout: presented JWT is revoked (Phase 16); no-token request -> 401", async () => {
+  // Phase 16 session revocation: logout bumps users.tokenVersion, so the
+  // previously issued JWT is rejected everywhere (the old stateless-JWT
+  // expectation is obsolete).
   const stillValid = await api("GET", "/auth/me", { token: fx.owner.logoutToken });
-  assert.equal(stillValid.status, 200, "Bearer JWT remains valid after logout (documented stateless behavior)");
-  assert.equal(stillValid.json.data.email, OWNER.email);
+  assert.equal(stillValid.status, 401, "Bearer JWT must be revoked after logout");
+  assert.equal(stillValid.json.message, "Invalid authentication token");
 
   const noToken = await api("GET", "/auth/me"); // browser post-clear state: nothing stored/sent
   assert.equal(noToken.status, 401);
   assert.equal(noToken.json.message, "Authentication required");
 });
 
-test("2c. logout without any auth -> still 200 and clears cookie (idempotent endpoint)", async () => {
+test("2c. logout without any auth -> 401 (authenticated endpoint)", async () => {
   const res = await api("POST", "/auth/logout");
-  assert.equal(res.status, 200, `expected 200, got ${res.status}`);
-  const setCookie = res.headers.getSetCookie?.().join("; ") ?? res.headers.get("set-cookie") ?? "";
-  assert.match(setCookie, /token=;/);
+  assert.equal(res.status, 401, `expected 401, got ${res.status}`);
 });
 
 // ───────────────────── Area 3: Forgot password ─────────────────────
@@ -434,11 +413,7 @@ test("5b. authenticated owner access -> 200 on own restaurant and orders", async
   assert.equal(orders.status, 200, `GET /orders: expected 200, got ${orders.status}: ${orders.json?.message}`);
 });
 
-test("5c. role/tenancy restrictions: STAFF has no owner restaurant; owners only ever see their own", async () => {
-  const staffRest = await api("GET", "/restaurants/me", { token: fx.staff.token });
-  assert.equal(staffRest.status, 404, `STAFF /restaurants/me: expected 404, got ${staffRest.status}`);
-  assert.equal(staffRest.json.message, "Restaurant not found");
-
+test("5c. tenancy restriction: each owner only ever sees their own restaurant", async () => {
   const owner2Rest = await api("GET", "/restaurants/me", { token: fx.owner2.token });
   assert.equal(owner2Rest.status, 200);
   assert.equal(owner2Rest.json.data.id, fx.owner2.restaurantId);
@@ -453,14 +428,10 @@ test("6a. configured synthetic admin (ADMIN_EMAIL) can access admin endpoints", 
   assert.ok(res.json.data, "admin response should carry data");
 });
 
-test("6b. non-admin authenticated users (OWNER and STAFF) are denied admin access -> 403", async () => {
+test("6b. non-admin authenticated owner is denied admin access -> 403", async () => {
   const ownerRes = await api("GET", "/admin/restaurants", { token: fx.owner.token });
   assert.equal(ownerRes.status, 403, `owner: expected 403, got ${ownerRes.status}`);
   assert.equal(ownerRes.json.message, "Super admin access required");
-
-  const staffRes = await api("GET", "/admin/restaurants", { token: fx.staff.token });
-  assert.equal(staffRes.status, 403, `staff: expected 403, got ${staffRes.status}`);
-  assert.equal(staffRes.json.message, "Super admin access required");
 });
 
 test("6c. missing/invalid/wrong-secret tokens are denied admin access -> 401", async () => {

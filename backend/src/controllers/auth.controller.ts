@@ -15,12 +15,8 @@ import {
   verifyResetOtp,
   resetPassword,
   revokeAllSessions,
-  revokeStaffSessions,
-  loginStaff,
   loginCookieOptions,
 } from "../services/auth.service.js";
-import { staffRepository } from "../repositories/staff.repository.js";
-import { restaurantRepository } from "../repositories/restaurant.repository.js";
 import { AppError } from "../error/AppError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { successResponse } from "../utils/apiResponse.js";
@@ -110,31 +106,6 @@ export const login = asyncHandler(
   },
 );
 
-/**
- * POST /auth/staff/login  (Phase 17)
- *
- * Staff-scoped login: resolves the restaurant by slug, then the staff
- * record by (restaurantId, email). Sets the same httpOnly cookie as
- * owner login and returns the token plus a safe staff descriptor.
- * Credential failures are a single generic 401 from the service.
- */
-export const staffLogin = asyncHandler(
-  async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
-    const { restaurantSlug, email, password } = req.body as {
-      restaurantSlug: string;
-      email: string;
-      password: string;
-    };
-
-    const { token, staff } = await loginStaff({ restaurantSlug, email, password });
-
-    const cookieOpts = loginCookieOptions();
-    res.cookie("token", token, cookieOpts);
-
-    successResponse(res, 200, "Login successful", { token, staff });
-  },
-);
-
 // ─── getCurrentUser ────────────────────────────────────────────────────────
 
 /**
@@ -151,61 +122,12 @@ export const getCurrentUserHandler = asyncHandler(
       throw new AppError("Authentication required", 401);
     }
 
-    // Phase 17: staff principals get a staff-shaped descriptor (never the
-    // owner record). Identity/tenancy come from the authenticated
-    // principal resolved server-side in `authenticate`.
-    if (req.principal?.kind === "staff") {
-      const staff = await staffRepository.findStaffById(req.principal.id);
-      if (!staff) {
-        throw new AppError("Authentication required", 401);
-      }
-      const restaurant =
-        await restaurantRepository.findRestaurantById(staff.restaurantId);
-      const subscription = restaurant
-        ? await restaurantRepository.findSubscriptionByRestaurantId(
-            restaurant.id,
-          )
-        : null;
-      successResponse(res, 200, "Current user fetched successfully", {
-        id: staff.id,
-        name: staff.name,
-        email: staff.email,
-        role: "STAFF",
-        kind: "staff",
-        staffRole: req.principal.staffRole,
-        restaurantId: staff.restaurantId,
-        restaurantName: restaurant?.name ?? "",
-        isVerified: true,
-        restaurant: restaurant
-          ? {
-              id: restaurant.id,
-              name: restaurant.name,
-              slug: restaurant.slug,
-              description: restaurant.description ?? null,
-              logoUrl: restaurant.logoUrl,
-            }
-          : null,
-        subscription,
-      });
-      return;
-    }
-
     // getCurrentUserFull already returns the user object itself (with
     // restaurant + subscription). The frontend's getMe() reads response.data.data
     // as the user, so send it directly, not wrapped in { user }.
     const user = await getCurrentUserFull(req.user.id);
 
-    successResponse(res, 200, "Current user fetched successfully", {
-      ...user,
-      kind: "owner",
-      principal: req.principal
-        ? {
-            kind: req.principal.kind,
-            id: req.principal.id,
-            restaurantId: req.principal.restaurantId,
-          }
-        : undefined,
-    });
+    successResponse(res, 200, "Current user fetched successfully", user);
   },
 );
 
@@ -295,13 +217,7 @@ export const logout = asyncHandler(
     if (!userId) {
       throw new AppError("Authentication required", 401);
     }
-    // Phase 17: staff principals revoke their staff sessions; owners the
-    // user sessions. Both bump tokenVersion + sever live sockets.
-    if (req.principal?.kind === "staff") {
-      await revokeStaffSessions(req.principal.id);
-    } else {
-      await revokeAllSessions(userId);
-    }
+    await revokeAllSessions(userId);
 
     const cookieOpts = loginCookieOptions();
     res.clearCookie("token", cookieOpts);

@@ -14,7 +14,7 @@ declare global {
       };
       /**
        * Set by authenticate (Phase 17): the resolved principal (owner or
-       * staff) with its server-verified restaurant context. Authorization
+       * owner) with its server-verified restaurant context. Authorization
        * and tenant resolution must use this — never client-supplied ids.
        */
       principal?: AuthPrincipal;

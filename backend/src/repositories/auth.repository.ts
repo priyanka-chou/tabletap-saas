@@ -33,7 +33,7 @@ export type CreateUserInput = Omit<
     name: string;
     email: string;
     password: string;
-    role?: "OWNER" | "STAFF";
+    role?: "OWNER";
   },
   "id" | "createdAt" | "updatedAt"
 >;

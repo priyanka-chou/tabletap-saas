@@ -160,7 +160,7 @@ const InvalidState = () => (
     <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-slate-500">
       This order tracking link is invalid or has expired. It may have been
       replaced by a newer link if the order was placed again. Please ask our
-      staff for help.
+      team for help.
     </p>
   </div>
 );
@@ -616,7 +616,7 @@ const CustomerOrderTracking = () => {
                 </p>
                 <p className="mt-1 text-sm leading-relaxed text-red-700">
                   This order is no longer being prepared or served. Please talk
-                  to our staff if you have any questions.
+                  to our team if you have any questions.
                 </p>
               </div>
             </div>

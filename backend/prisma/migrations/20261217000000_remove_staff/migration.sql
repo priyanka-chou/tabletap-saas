@@ -1,0 +1,13 @@
+-- DropTable: staff (Phase 21).
+-- The Staff account type and all staff login/RBAC functionality have been
+-- removed from the application. The single development staff record was
+-- archived (pg_dump custom format) before this migration was written.
+--
+-- This migration is applied to tabletap_test_audit only. It must NOT be
+-- applied to the development database tabletap without separate explicit
+-- approval (the staff table there still holds the archived record).
+--
+-- Rollback: re-create the table from the archive, or the original
+-- migration 20261128000000_add_restaurant_operations (+20261216000000 for
+-- passwordHash/tokenVersion).
+DROP TABLE "staff";

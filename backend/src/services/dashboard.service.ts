@@ -4,7 +4,6 @@ import type {
   Order,
   Prisma,
   Restaurant,
-  Staff,
   Table,
 } from "../generated/prisma/client.js";
 

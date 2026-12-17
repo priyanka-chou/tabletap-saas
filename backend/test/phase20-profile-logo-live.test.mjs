@@ -21,8 +21,7 @@ import "dotenv/config";
  *   - logo replacement unlinks only the previous owned file.
  *   - DELETE /api/restaurants/me/logo (OWNER only) clears logoUrl and
  *     unlinks the owned file.
- *   - MANAGER/staff upload/remove denied with 403; staff may view the
- *     logo via the profile endpoints.
+ *   - OWNER-only upload/remove; cross-tenant isolation.
  */
 
 const API = process.env.TEST_API_URL ?? "http://localhost:3101/api";
@@ -100,20 +99,6 @@ async function seedRest(key) {
   return rec;
 }
 
-async function seedStaffToken(rest, key, role) {
-  seq += 1;
-  const email = `p20${key.toLowerCase()}_${suffix}@test.local`;
-  await client.query(
-    'INSERT INTO staff (id, "restaurantId", name, email, role, status, "passwordHash", "tokenVersion", "updatedAt") VALUES ($1,$2,$3,$4,$5,\'Active\',$6,1, now())',
-    [`p20staff${key}_${suffix}`, rest.restId, `P20 ${key}`, email, role, await bcrypt.hash("staffpass123", 10)],
-  );
-  const login = await api("POST", "/auth/staff/login", {
-    body: { restaurantSlug: rest.slug, email, password: "staffpass123" },
-  });
-  assert.equal(login.status, 200, login.text.slice(0, 200));
-  return login.json.data.token;
-}
-
 const SVG = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>");
 const FAKE_PNG = Buffer.from("<html><script>alert(1)</script></html>");
 const PNG = Buffer.concat([PNG_MAGIC, Buffer.alloc(4)]);
@@ -130,8 +115,6 @@ test.before(async () => {
     fx.planIds[key] = plan.rows[0].id;
   }
   fx.r1 = await seedRest("R1");
-  fx.managerToken = await seedStaffToken(fx.r1, "MGR", "Manager");
-  fx.waiterToken = await seedStaffToken(fx.r1, "WAI", "Waiter");
 });
 
 test.after(async () => {
@@ -144,7 +127,6 @@ test.after(async () => {
       await client.query('DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "restaurantId" = $1)', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM orders WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM menu_items WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
-      await client.query('DELETE FROM staff WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM menu_categories WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM tables WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
       await client.query('DELETE FROM subscriptions WHERE "restaurantId" = $1', [rest.restId]).catch(() => {});
@@ -258,23 +240,6 @@ test("logo upload: valid PNG accepted (OWNER only), SVG/fake png/oversize reject
   const logoFile = path.join(UPLOADS_DIR, path.basename(r.json.data.logoUrl.replace("/uploads/", "")));
   assert.ok(fs.existsSync(logoFile), "uploaded logo file must exist on disk");
   createdLogoFiles.push(logoFile);
-
-  // Manager may not upload (403) and waiter may not remove (403).
-  r = await apiFile("POST", "/restaurants/me/logo", {
-    auth: fx.managerToken,
-    fileName: "x.png",
-    fileType: "image/png",
-    content: PNG,
-  });
-  assert.equal(r.status, 403, "manager must not upload logos");
-
-  r = await api("DELETE", "/restaurants/me/logo", { auth: fx.waiterToken });
-  assert.equal(r.status, 403, "waiter must not remove logos");
-
-  // Staff (manager) may view the logo via the profile endpoints.
-  const view = await api("GET", "/restaurants/me", { auth: fx.managerToken });
-  assert.equal(view.status, 200);
-  assert.ok(view.json.data.logoUrl.startsWith("/uploads/"), "manager can view the logoUrl");
 });
 
 test("logo replacement: previous owned file unlinked, new file kept", async () => {
@@ -368,9 +333,4 @@ test("logo removal: DELETE /restaurants/me/logo clears the DB field and unlinks 
     assert.equal(fs.existsSync(f), false, `logo file should be unlinked: ${path.basename(f)}`);
   }
   createdLogoFiles.length = 0;
-
-  // Manager may view the logo (still null here) via the profile endpoints.
-  const view = await api("GET", "/restaurants/me", { auth: fx.managerToken });
-  assert.equal(view.status, 200);
-  assert.equal(view.json.data.logoUrl, null);
 });

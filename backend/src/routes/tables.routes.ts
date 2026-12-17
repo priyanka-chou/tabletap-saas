@@ -36,27 +36,25 @@ function validateRequest<Input, Output>(
   };
 }
 
-// Phase 17 RBAC: Kitchen Staff have no tables access; mutations are
-// OWNER/MANAGER only. (Owner principals always pass requireRole.)
-const tableViewRoles = requireRole("OWNER", "MANAGER", "WAITER", "CASHIER");
-const tableManageRoles = requireRole("OWNER", "MANAGER");
+// Tables are OWNER-only: every table route requires the owner principal.
+const ownerOnly = requireRole();
 
 // GET /api/tables
-router.get("/", authenticate, tableViewRoles, getTablesHandler);
+router.get("/", authenticate, ownerOnly, getTablesHandler);
 
 // POST /api/tables
-router.post("/", authenticate, tableManageRoles, createTableHandler);
+router.post("/", authenticate, ownerOnly, createTableHandler);
 
 // PATCH /api/tables/:id
-router.patch("/:id", authenticate, tableManageRoles, updateTableHandler);
+router.patch("/:id", authenticate, ownerOnly, updateTableHandler);
 
 // PATCH /api/tables/:id/status
-router.patch("/:id/status", authenticate, tableManageRoles, updateTableStatusHandler);
+router.patch("/:id/status", authenticate, ownerOnly, updateTableStatusHandler);
 
 // POST /api/tables/:id/regenerate-qr
-router.post("/:id/regenerate-qr", authenticate, tableManageRoles, regenerateTableQrHandler);
+router.post("/:id/regenerate-qr", authenticate, ownerOnly, regenerateTableQrHandler);
 
 // DELETE /api/tables/:id
-router.delete("/:id", authenticate, tableManageRoles, deleteTableHandler);
+router.delete("/:id", authenticate, ownerOnly, deleteTableHandler);
 
 export default router;

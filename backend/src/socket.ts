@@ -4,8 +4,6 @@ import jwt from "jsonwebtoken";
 
 import { restaurantRepository } from "./repositories/restaurant.repository.js";
 import { authRepository } from "./repositories/auth.repository.js";
-import { staffRepository } from "./repositories/staff.repository.js";
-import { mapStaffRole } from "./types/auth-user.js";
 import { corsOrigin } from "./config/cors.js";
 
 /**
@@ -47,10 +45,6 @@ export interface VerifiedClaims {
    * claim as version 1 (same backward-compatible bridge as REST).
    */
   tv?: number;
-  /** Explicit principal kind (Phase 17): "staff" selects the staff branch. */
-  kind?: string;
-  /** Canonical staff role key (Phase 17), present on staff tokens only. */
-  staffRole?: string;
 }
 
 /**
@@ -130,9 +124,6 @@ export function verifySocketToken(
     role: claims.role,
     name: typeof claims.name === "string" ? claims.name : undefined,
     tv: typeof claims.tv === "number" ? claims.tv : undefined,
-    kind: typeof claims.kind === "string" ? claims.kind : undefined,
-    staffRole:
-      typeof claims.staffRole === "string" ? claims.staffRole : undefined,
   };
 }
 
@@ -187,50 +178,6 @@ export function initSocketIO(httpServer: http.Server): Server {
       if (!claims) {
         return next(new Error("unauthorized"));
       }
-      // Staff principal branch (Phase 17): selected only by the explicit
-      // `kind: "staff"` claim. Identity, status, tokenVersion and tenancy
-      // all come from the Staff DB row; suspension/expiry gates mirror
-      // REST `authenticate` exactly. No super-admin exemption for staff.
-      if (claims.kind === "staff") {
-        const staff = await staffRepository.findStaffById(claims.id);
-        if (!staff || staff.status !== "Active") {
-          return next(new Error("unauthorized"));
-        }
-        if ((claims.tv ?? 1) !== staff.tokenVersion) {
-          return next(new Error("unauthorized"));
-        }
-        const staffRestaurant = await restaurantRepository.findRestaurantById(
-          staff.restaurantId,
-        );
-        if (!staffRestaurant || staffRestaurant.status !== "Active") {
-          return next(new Error("unauthorized"));
-        }
-        const staffSub =
-          await restaurantRepository.findSubscriptionByRestaurantId(
-            staff.restaurantId,
-          );
-        if (staffSub) {
-          const staffExpired =
-            staffSub.status === "EXPIRED" ||
-            staffSub.status === "CANCELLED" ||
-            (staffSub.endsAt !== null &&
-              staffSub.endsAt.getTime() < Date.now());
-          if (staffExpired) {
-            return next(new Error("unauthorized"));
-          }
-        }
-        (socket.data as { user?: SocketIOUser }).user = {
-          id: staff.id,
-          email: staff.email,
-          role: "STAFF",
-          name: staff.name,
-          kind: "staff",
-          staffRole: mapStaffRole(staff.role),
-          restaurantId: staff.restaurantId,
-        };
-        next();
-        return;
-      }
       // Session-revocation check (Phase 16), mirroring REST `authenticate`:
       // the token's `tv` claim must match users.tokenVersion (missing
       // claim = version 1, the documented backward-compatible bridge),
@@ -283,7 +230,6 @@ export function initSocketIO(httpServer: http.Server): Server {
       if (restaurant) {
         (socket.data as { user?: SocketIOUser }).user = {
           ...claims,
-          kind: "owner",
           restaurantId: restaurant.id,
         };
       }

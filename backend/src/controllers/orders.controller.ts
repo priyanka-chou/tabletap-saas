@@ -20,7 +20,7 @@ import { resolveRestaurantId } from "../utils/requestPrincipal.js";
 // ─── Shared helper ────────────────────────────────────────────────────────
 
 async function getRestaurantIdFromRequest(req: Request): Promise<string> {
-  // Phase 17: principal-aware resolution (staff restaurantId first,
+  // Resolve the authenticated owner's restaurant (server-verified,
   // owner lookup fallback) — see utils/requestPrincipal.ts.
   return resolveRestaurantId(req);
 }
@@ -146,13 +146,7 @@ export const updateOrderStatusHandler = asyncHandler(
     const restaurantId = await getRestaurantIdFromRequest(req);
     const id = extractRouteId(req.params.id);
     const data = validateUpdateOrderStatus(req.body);
-    const actor = req.principal
-      ? {
-          kind: req.principal.kind,
-          staffRole: req.principal.staffRole,
-        }
-      : undefined;
-    const order = await updateOrderStatus(restaurantId, id, data, actor);
+    const order = await updateOrderStatus(restaurantId, id, data);
     successResponse(res, 200, "Order status updated", order);
   },
 );

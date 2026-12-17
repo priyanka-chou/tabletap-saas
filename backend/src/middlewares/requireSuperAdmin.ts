@@ -50,14 +50,6 @@ export function requireSuperAdmin(
     return;
   }
 
-  // Phase 17: staff principals are NEVER super admins, even if a staff
-  // record somehow carried the operator's email — platform operations
-  // are owner/super-admin only, enforced explicitly and fail-closed.
-  if (req.principal?.kind === "staff") {
-    next(new AppError("Super admin access required", 403));
-    return;
-  }
-
   // The JWT payload carries the email claim from login time. Use it —
   // re-querying the DB here would be redundant (authenticate already
   // verified the signature and claims).

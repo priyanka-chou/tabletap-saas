@@ -19,9 +19,9 @@ import { successResponse } from "../utils/apiResponse.js";
 import { resolveRestaurantId } from "../utils/requestPrincipal.js";
 
 /**
- * Menu categories (Phase 19). Write operations are OWNER/MANAGER only
- * at the route level (`requireRole`); reads are open to every
- * authenticated principal of the restaurant.
+ * Menu categories (Phase 19). Write operations are OWNER only at the
+ * route level (`requireRole`); reads are open to the authenticated owner
+ * of the restaurant.
  */
 
 function extractCategoryId(raw: string | string[]): string {

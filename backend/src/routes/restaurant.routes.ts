@@ -64,17 +64,17 @@ restaurantRouter.get(
 restaurantRouter.put(
   "/me",
   authenticate,
-  requireRole("OWNER"),
+  requireRole(),
   validateRequest(validateUpdateRestaurant),
   updateMyRestaurantHandler,
 );
 
-// Phase 20: restaurant logo upload (OWNER only). MANAGER/staff may view
+// Phase 20: restaurant logo upload (OWNER only). The owner may view
 // the logo via the profile endpoints but cannot modify it.
 restaurantRouter.post(
   "/me/logo",
   authenticate,
-  requireRole("OWNER"),
+  requireRole(),
   imageUpload.single("logo"),
   verifyUploadedImageSignature,
   uploadMyRestaurantLogoHandler,
@@ -83,7 +83,7 @@ restaurantRouter.post(
 restaurantRouter.delete(
   "/me/logo",
   authenticate,
-  requireRole("OWNER"),
+  requireRole(),
   removeMyRestaurantLogoHandler,
 );
 
@@ -91,13 +91,13 @@ restaurantRouter.delete(
 restaurantRouter.get(
   "/me/settings",
   authenticate,
-  requireRole("OWNER", "MANAGER"),
+  requireRole(),
   getRestaurantSettingsHandler,
 );
 restaurantRouter.put(
   "/me/settings",
   authenticate,
-  requireRole("OWNER"),
+  requireRole(),
   validateRequest(validateRestaurantSettings),
   updateRestaurantSettingsHandler,
 );

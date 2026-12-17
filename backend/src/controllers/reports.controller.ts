@@ -13,7 +13,7 @@ import { resolveRestaurantId } from "../utils/requestPrincipal.js";
 
 export const getReportsHandler = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
-    // Phase 17: principal-aware resolution (route is OWNER/MANAGER only).
+    // Resolve the authenticated owner's restaurant (route is OWNER only).
     const restaurantId = await resolveRestaurantId(req);
 
     const query = req.query as Record<string, unknown>;

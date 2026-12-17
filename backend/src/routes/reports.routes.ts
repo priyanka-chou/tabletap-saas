@@ -7,6 +7,6 @@ import { requireRole } from "../middlewares/requireRole.js";
 const router = Router();
 
 // GET /api/reports?range=|from=|to=
-router.get("/", authenticate, requireRole("OWNER", "MANAGER"), getReportsHandler);
+router.get("/", authenticate, requireRole(), getReportsHandler);
 
 export default router;

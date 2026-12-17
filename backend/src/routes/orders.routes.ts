@@ -26,7 +26,7 @@ router.get("/:id", authenticate, getOrderHandler);
 router.post(
   "/",
   authenticate,
-  requireRole("OWNER", "MANAGER", "WAITER", "CASHIER"),
+  requireRole(),
   createOrderHandler,
 );
 

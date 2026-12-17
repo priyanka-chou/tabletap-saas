@@ -106,10 +106,7 @@ const TableQrCard = ({
   // Render the QR as a data URL whenever the token (or restaurant) changes.
   useEffect(() => {
     let active = true;
-    if (!url) {
-      setQrDataUrl("");
-      return;
-    }
+    if (!url) return;
     QRCode.toDataURL(url, {
       margin: 1,
       width: 240,
@@ -125,6 +122,10 @@ const TableQrCard = ({
       active = false;
     };
   }, [url]);
+
+  // Derived: with no QR URL nothing may be shown, without writing state
+  // synchronously from the effect.
+  const displayQrDataUrl = url ? qrDataUrl : "";
 
   const downloadQr = async () => {
     if (!url) return;
@@ -154,7 +155,7 @@ const TableQrCard = ({
         `h1{font-size:20px;margin:0}img{width:280px;height:280px}` +
         `.hint{font-size:12px;color:#64748b}</style></head>` +
         `<body><h1>Table ${table.number}</h1>` +
-        `<img src="${qrDataUrl}" alt="QR for table ${table.number}" />` +
+        `<img src="${displayQrDataUrl}" alt="QR for table ${table.number}" />` +
         `<p class="hint">Scan to order at Table ${table.number}</p>` +
         `<script>window.onload=function(){window.print();}</script>` +
         `</body></html>`,
@@ -210,9 +211,9 @@ const TableQrCard = ({
 
       <div className="mt-2 flex items-center gap-3">
         <div className="grid h-28 w-28 shrink-0 place-items-center overflow-hidden rounded-lg border border-orange-100 bg-white">
-          {qrDataUrl ? (
+          {displayQrDataUrl ? (
             <img
-              src={qrDataUrl}
+              src={displayQrDataUrl}
               alt={`QR code for table ${table.number}`}
               className="h-full w-full object-contain"
             />
@@ -225,7 +226,7 @@ const TableQrCard = ({
           <button
             type="button"
             onClick={downloadQr}
-            disabled={!qrDataUrl}
+            disabled={!displayQrDataUrl}
             className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-orange-100 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-orange-50 disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" /> Download
@@ -233,7 +234,7 @@ const TableQrCard = ({
           <button
             type="button"
             onClick={printQr}
-            disabled={!qrDataUrl}
+            disabled={!displayQrDataUrl}
             className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-orange-100 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-orange-50 disabled:opacity-40"
           >
             <Printer className="h-3.5 w-3.5" /> Print
@@ -308,8 +309,21 @@ const TablesPage = () => {
   }, []);
 
   useEffect(() => {
-    fetchTables();
-  }, [fetchTables]);
+    let active = true;
+    getTables()
+      .then((rows) => {
+        if (active) setTables(rows);
+      })
+      .catch((err) => {
+        if (active) setPageError(toTablesApiError(err).message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Fetch the caller's restaurant once (for its slug, used in the QR URL).
   useEffect(() => {

@@ -1191,7 +1191,6 @@ import {
   type MenuCategory,
   type MenuCategoryRecord,
 } from "../services/menuApi";
-import { getPrincipalHints, roleAllows } from "../utils/roles";
 
 // ── Config & Types ────────────────────────────────────────────────────────
 
@@ -1308,8 +1307,6 @@ const MenuPage = () => {
   const [reassignDrafts, setReassignDrafts] = useState<Record<string, string>>(
     {},
   );
-  const hints = getPrincipalHints();
-  const canManageCategories = roleAllows(hints, ["OWNER", "MANAGER"]);
   const [modal, setModal] = useState<ModalState>({ mode: "closed" });
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [formError, setFormError] = useState("");
@@ -1365,7 +1362,7 @@ const MenuPage = () => {
     return names.length > 0 ? names : LEGACY_CATEGORIES;
   }, [categories, items]);
 
-  // ── Category manager handlers (Phase 19; OWNER/MANAGER only) ──
+  // ── Category manager handlers (Phase 19; OWNER only) ──
   const handleCreateCategory = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const name = newCategoryName.trim();
@@ -1454,8 +1451,39 @@ const MenuPage = () => {
   };
 
   useEffect(() => {
-    fetchMenuItems();
-  }, [fetchMenuItems]);
+    let active = true;
+    (async () => {
+      try {
+        const [fetchedItems, fetchedCategories] = await Promise.all([
+          getMenuItems(),
+          getMenuCategories().catch(() => null),
+        ]);
+        if (!active) return;
+        setItems(fetchedItems);
+        if (fetchedCategories) {
+          setCategories(fetchedCategories);
+        } else {
+          const names = [...new Set(fetchedItems.map((i) => i.category))];
+          setCategories(
+            names.map((name, idx) => ({
+              id: `legacy:${name}`,
+              name,
+              sortOrder: idx,
+              active: true,
+              itemCount: fetchedItems.filter((i) => i.category === name).length,
+            })),
+          );
+        }
+      } catch (err) {
+        if (active) setPageError(toMenuApiError(err).message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -1718,8 +1746,8 @@ const MenuPage = () => {
         </div>
       </div>
 
-      {/* ── Category manager (Phase 19; OWNER/MANAGER) ─────────── */}
-      {canManageCategories && (
+      {/* ── Category manager (Phase 19; OWNER) ─────────── */}
+      {(
         <section
           aria-label="Menu categories"
           className="mt-6 rounded-2xl border border-orange-100 bg-white p-5 shadow-sm"

@@ -28,11 +28,6 @@ import {
   type PaginatedOrders,
 } from "../services/ordersApi";
 import { getTables, type Table } from "../services/tablesApi";
-import {
-  canTransitionOrder,
-  getPrincipalHints,
-  roleAllows,
-} from "../utils/roles";
 import { getMenuItems, type MenuItem } from "../services/menuApi";
 import { getSocket } from "../services/socket";
 import OrderReceipt from "../components/Restaurant/OrderReceipt";
@@ -163,7 +158,7 @@ const OrdersPage = () => {
   } | null>(null);
 
   // Per-order rejection/cancellation in-flight ids. Prevents duplicate
-  // submissions when a staff member taps the same action twice.
+  // submissions when the user taps the same action twice.
   const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set());
 
   // Transient success/error toast.
@@ -194,13 +189,30 @@ const OrdersPage = () => {
   }, [statusFilter, page, pageSize, dateFrom, dateTo]);
 
   useEffect(() => {
-    fetchOrders();
-  }, [fetchOrders]);
-
-  // Reset to page 1 whenever the status or date filter changes.
-  useEffect(() => {
-    setPage(1);
-  }, [statusFilter, dateFrom, dateTo]);
+    let active = true;
+    getOrdersPage({
+      status: statusFilter === "All" ? undefined : statusFilter,
+      page,
+      pageSize,
+      from: dateFrom || undefined,
+      to: dateTo || undefined,
+    })
+      .then((result: PaginatedOrders) => {
+        if (!active) return;
+        setOrders(result.orders);
+        setTotal(result.pagination.total);
+        setTotalPages(result.pagination.totalPages);
+      })
+      .catch((err) => {
+        if (active) setPageError(toOrdersApiError(err).message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [statusFilter, page, pageSize, dateFrom, dateTo]);
 
   // Load tables + menu items for the new order modal.
   useEffect(() => {
@@ -252,7 +264,7 @@ const OrdersPage = () => {
       socket.off("order:new", onNewOrder);
       socket.off("order:status", onStatus);
     };
-  }, [page]);
+  }, [page, pageSize]);
 
   const toggleDetail = (id: string) => {
     setExpandedOrder((prev) => (prev === id ? null : id));
@@ -394,22 +406,20 @@ const OrdersPage = () => {
             Track and manage all restaurant orders
           </p>
         </div>
-        {roleAllows(getPrincipalHints(), ["OWNER", "MANAGER", "WAITER", "CASHIER"]) && (
-          <button
-            type="button"
-            onClick={() => {
-              setShowNewOrder(true);
-              setNewItems([]);
-              setSelectedTable("");
-              setOrderError("");
-              orderKeyRef.current = null;
-            }}
-            className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600"
-          >
-            <Plus className="h-4 w-4" />
-            New Order
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            setShowNewOrder(true);
+            setNewItems([]);
+            setSelectedTable("");
+            setOrderError("");
+            orderKeyRef.current = null;
+          }}
+          className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-200 transition hover:bg-orange-600"
+        >
+          <Plus className="h-4 w-4" />
+          New Order
+        </button>
       </div>
 
       {pageError && (
@@ -491,7 +501,7 @@ const OrdersPage = () => {
       <div className="mt-6 flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() => setStatusFilter("All")}
+          onClick={() => { setStatusFilter("All"); setPage(1); }}
           className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
             statusFilter === "All"
               ? "bg-orange-500 text-white shadow-sm"
@@ -504,7 +514,7 @@ const OrdersPage = () => {
           <button
             key={status}
             type="button"
-            onClick={() => setStatusFilter(status)}
+            onClick={() => { setStatusFilter(status); setPage(1); }}
             className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
               statusFilter === status
                 ? "bg-orange-500 text-white shadow-sm"
@@ -523,7 +533,7 @@ const OrdersPage = () => {
           <input
             type="date"
             value={dateFrom}
-            onChange={(e) => setDateFrom(e.target.value)}
+            onChange={(e) => { setDateFrom(e.target.value); setPage(1); }}
             className="rounded-lg border border-orange-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
           />
         </label>
@@ -532,7 +542,7 @@ const OrdersPage = () => {
           <input
             type="date"
             value={dateTo}
-            onChange={(e) => setDateTo(e.target.value)}
+            onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
             className="rounded-lg border border-orange-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
           />
         </label>
@@ -542,6 +552,7 @@ const OrdersPage = () => {
             onClick={() => {
               setDateFrom("");
               setDateTo("");
+              setPage(1);
             }}
             className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 transition hover:bg-orange-50"
           >
@@ -603,12 +614,7 @@ const OrdersPage = () => {
                     {order.status}
                   </span>
 
-                  {CANCELLABLE_STATUSES.includes(order.status) &&
-                  canTransitionOrder(
-                    getPrincipalHints(),
-                    order.status,
-                    "Cancelled",
-                  ) ? (
+                  {CANCELLABLE_STATUSES.includes(order.status) ? (
                     isCancelling(order.id) ? (
                       <Loader2 className="h-3 w-3 animate-spin text-red-600" />
                     ) : (

@@ -22,7 +22,7 @@ export const getMyRestaurantHandler = asyncHandler(
       throw new AppError("Authentication required", 401);
     }
 
-    // Phase 17: principal-scoped (owners and staff read their restaurant).
+    // Owner-scoped: read the authenticated owner's restaurant.
     const restaurantId = await resolveRestaurantId(req);
     const restaurant = await getRestaurantById(restaurantId);
 

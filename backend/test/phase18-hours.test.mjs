@@ -11,8 +11,8 @@ import "dotenv/config";
  * Schedules are built relative to TODAY in Asia/Kolkata (computed via
  * Intl at runtime), so the suite is deterministic on any run date:
  *   - open (24h today): menu fields + public order accepted
- *   - closed today: menu fields + 403 RESTAURANT_CLOSED; owner AND
- *     staff manual orders still allowed; tracking unaffected
+ *   - closed today: menu fields + 403 RESTAURANT_CLOSED; owner manual
+ *     orders still allowed; tracking unaffected
  *   - suspended restaurant: suspension gate wins over closed gate
  *   - legacy {open,close} write → normalized weekly on read
  *   - null clears to always-open; invalid tz/shape → 400
@@ -129,13 +129,6 @@ test.before(async () => {
     'INSERT INTO menu_items (id, "restaurantId", name, category, price, available, "updatedAt") VALUES ($1,$2,\'P18 Dish\',\'Main Course\',100,true, now())',
     [fx.itemId, fx.restId],
   );
-  // Waiter staff member for the manual-order exemption check.
-  fx.waiterId = `p18waiter_${suffix}`;
-  fx.waiterEmail = `p18waiter_${suffix}@test.local`;
-  await client.query(
-    'INSERT INTO staff (id, "restaurantId", name, email, role, status, "passwordHash", "tokenVersion", "updatedAt") VALUES ($1,$2,\'P18 Waiter\',$3,\'Waiter\',\'Active\',$4,1, now())',
-    [fx.waiterId, fx.restId, fx.waiterEmail, await bcrypt.hash("staffpass123", 10)],
-  );
 });
 
 test.after(async () => {
@@ -145,7 +138,6 @@ test.after(async () => {
     await client.query('DELETE FROM orders WHERE "restaurantId" = $1', [fx.restId]).catch(() => {});
     await client.query('DELETE FROM menu_items WHERE "restaurantId" = $1', [fx.restId]).catch(() => {});
     await client.query('DELETE FROM tables WHERE "restaurantId" = $1', [fx.restId]).catch(() => {});
-    await client.query('DELETE FROM staff WHERE "restaurantId" = $1', [fx.restId]).catch(() => {});
     await client.query('DELETE FROM subscriptions WHERE "restaurantId" = $1', [fx.restId]).catch(() => {});
     await client.query('DELETE FROM restaurants WHERE id = $1', [fx.restId]).catch(() => {});
     if (fx.userId) await client.query("DELETE FROM users WHERE id = $1", [fx.userId]).catch(() => {});
@@ -206,22 +198,12 @@ test("closed today: menus report closed + next opening; public order 403 RESTAUR
   assert.match(res.json?.message ?? "", /closed/i);
 });
 
-test("while closed: owner + staff manual orders still allowed; tracking unaffected", async () => {
+test("while closed: owner manual orders still allowed; tracking unaffected", async () => {
   const ownerOrder = await api("POST", "/orders", {
     auth: fx.ownerToken,
     body: { items: [{ name: "Manual Dish", price: 10, quantity: 1 }], orderKey: randomBytes(16).toString("hex") },
   });
   assert.equal(ownerOrder.status, 201, ownerOrder.text.slice(0, 200));
-
-  const staffLogin = await api("POST", "/auth/staff/login", {
-    body: { restaurantSlug: fx.slug, email: fx.waiterEmail, password: "staffpass123" },
-  });
-  assert.equal(staffLogin.status, 200);
-  const staffOrder = await api("POST", "/orders", {
-    auth: staffLogin.json.data.token,
-    body: { items: [{ name: "Staff Dish", price: 10, quantity: 1 }], orderKey: randomBytes(16).toString("hex") },
-  });
-  assert.equal(staffOrder.status, 201, "staff manual orders are exempt from the hours gate");
 
   const tracked = await api("POST", "/public/orders/track", { body: { token: fx.trackingToken } });
   assert.equal(tracked.status, 200, "existing orders remain trackable after closing");

@@ -4,12 +4,12 @@ import { AppError } from "../error/AppError.js";
 import { restaurantRepository } from "../repositories/restaurant.repository.js";
 
 /**
- * Resolve the caller's restaurant from the authenticated principal
- * (Phase 17). Staff principals carry their server-verified restaurantId
- * (resolved from the Staff row in `authenticate`); owner principals use
- * it when known and fall back to the owner lookup — which preserves the
- * pre-Phase-17 behaviour for the super admin (whose restaurant lookup
- * `authenticate` intentionally skips) and mid-signup owners.
+ * Resolve the caller's restaurant from the authenticated owner principal.
+ *
+ * Owner principals carry their server-verified restaurantId when known;
+ * otherwise the owner lookup runs (which preserves the pre-Phase-17
+ * behaviour for the super admin, whose restaurant lookup `authenticate`
+ * intentionally skips, and mid-signup owners).
  *
  * Never trusts a restaurantId from request data.
  */

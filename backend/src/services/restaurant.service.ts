@@ -237,8 +237,7 @@ export async function getMySubscription(
 
 /**
  * Subscription view by restaurant id (Phase 17): the principal-scoped
- * core behind `getMySubscription`, used for staff principals (e.g. a
- * MANAGER viewing billing) whose identity is not the owner User.
+ * core behind `getMySubscription` for the authenticated owner.
  */
 export async function getSubscriptionByRestaurantId(
   restaurantId: string,
